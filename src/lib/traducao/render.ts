@@ -43,6 +43,7 @@ import {
   type OpcoesDeLimpeza,
   type Quadro,
   type RGB,
+  type Tinta,
 } from "./pixels";
 import { ENCAIXE, ehEncaixe, type LetraEnviada } from "../tipografia";
 import {
@@ -641,7 +642,9 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
       ]
     : [[tx0, ty0, tx1 - tx0, ty1 - ty0]];
   // o selo holográfico invade a borda de baixo da caixa: fica intacto (com uma pequena folga)
-  const selo = (x: number, y: number) => ((x - 0.5 * W) / (0.066 * W)) ** 2 + ((y - 0.9375 * H) / (0.037 * H)) ** 2 <= 1;
+  // (cartas comuns e incomuns não têm selo: aí a caixa vai até embaixo e nada é protegido ali)
+  const temSelo = seloHolografico(g, W, H);
+  const selo = (x: number, y: number) => temSelo && ((x - 0.5 * W) / (0.066 * W)) ** 2 + ((y - 0.9375 * H) / (0.037 * H)) ** 2 <= 1;
   // frente de carta que transforma: o P/R do verso aparece pequeno acima do P/R ("4/4") e fica como está
   const ind = dfc && face === 0 && Boolean(meta.faces[1]?.temPT);
   const indicador = (x: number, y: number) =>
@@ -654,19 +657,22 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   g.save();
   g.beginPath();
   g.rect(0, 0, W, H);
-  g.ellipse(0.5 * W, 0.9375 * H, 0.0605 * W, 0.0332 * H, 0, 0, Math.PI * 2);
+  if (temSelo) g.ellipse(0.5 * W, 0.9375 * H, 0.0605 * W, 0.0332 * H, 0, 0, Math.PI * 2);
   g.clip("evenodd");
   let fundoDaCaixa: RGB | null = null;
   // a decisão sobre a marca d'água vale para a caixa toda
   const op: OpcoesDeLimpeza = { protegido: (x, y) => selo(x, y) || indicador(x, y), circulos: true };
+  // a cor das letras vem da parte grande da caixa: o pedaço ao lado do P/R é pequeno e pode medir a arte no lugar da tinta
+  let corDaCaixa: OpcoesDeLimpeza = {};
   rects.forEach((r, i) => {
     const f = limparTexto(g, r[0], r[1], r[0] + r[2], r[1] + r[3], H, op);
     if (i === 0) {
       fundoDaCaixa = f;
+      corDaCaixa = { dir: op.dir, corTinta: op.corTinta };
       if (!op.marca) op.marca = false;
     }
   });
-  const color = corDoTexto(op, fundoDaCaixa, col);
+  const color = corDoTexto(corDaCaixa, fundoDaCaixa, col);
   g.restore();
   const ptL = Math.min(ptY, T.ptTop * H, ind ? 0.822 * H : Infinity); // onde o texto passa a desviar do P/R
   const top = ty0 + 0.006 * H, bottom = pt ? ptL - 0.004 * H : T.fundo * H;
@@ -690,6 +696,18 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   );
   const outra = meta.faces[1 - face];
   if (meta.layout === "modal_dfc" && outra) faixaDoVerso(g, W, H, outra.tipo);
+}
+
+/** A carta tem o selo holográfico (oval prateado no pé, só em raras e míticas)? */
+function seloHolografico(g: Ctx, W: number, H: number): boolean {
+  const x = Math.round(0.475 * W), w = Math.max(2, Math.round(0.05 * W)), y = Math.round(0.924 * H), h = Math.max(2, Math.round(0.018 * H));
+  const d = g.getImageData(x, y, w, h).data;
+  let claro = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const L = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2], cr = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+    if (L > 105 && cr < 40) claro++;
+  }
+  return claro > (d.length / 4) * 0.5;
 }
 
 // Carta modal: na faixa de baixo ("◀ Land  {T}: Add {W}") traduz só o tipo da outra face; o resto fica como está.
@@ -984,6 +1002,14 @@ function moldeSaga(g: Ctx, W: number, H: number, meta: MetaDeImpressao, info: Me
 
 /** Terreno básico de arte inteira: nome em cima e "Terreno Básico — X" na barra de baixo. Não há caixa de texto. */
 function moldeBasico(g: Ctx, W: number, H: number, info: MetaDeFace, tr: TextoParaDesenhar) {
+  // Secret Lair e outras artes inteiras sem nome em cima: a barra de baixo tem só o nome ("Mountain"),
+  // centralizado entre o símbolo de mana e o da edição. Aí só ele muda, no mesmo lugar.
+  const barra = barraDeBaixo(g, W, H);
+  const tb = acharTinta(g, 0.2 * W, barra[0] * H, 0.76 * W, barra[1] * H);
+  if (tb && tb.x2 - tb.x < 0.27 * W && Math.abs((tb.x + tb.x2) / 2 - 0.5 * W) < 0.06 * W) {
+    nomeNaBarraDeBaixo(g, W, H, tr.nome || info.nome, tb, barra);
+    return;
+  }
   const N = GEO.name, nx0 = N.x0 * W, nx1 = (N.right - 0.012) * W; // barra de nome igual à das cartas comuns
   const op: OpcoesDeLimpeza = {}, antes = mediana(g, nx0, N.y0 * H, nx1 - nx0, (N.y1 - N.y0) * H);
   const fundo = limparTexto(g, nx0, N.y0 * H, nx1, N.y1 * H, H, op);
@@ -993,6 +1019,37 @@ function moldeBasico(g: Ctx, W: number, H: number, info: MetaDeFace, tr: TextoPa
   escreverAjustado(g, tr.nome || info.nome, N.tx * W, N.base * H, FONT_T, 700, N.cap * H, nx1 - N.tx * W - 0.01 * W);
   // barra de baixo: o símbolo de mana fica à esquerda e o da edição à direita
   trocarLinha(g, W, H, tr.tipo || info.tipo, [0.18 * W, 0.842 * H, 0.85 * W, 0.892 * H], { capMin: 0.016, capMax: 0.025, ate: 0.84 * W });
+}
+
+/** Faixa vertical (fração de H) da barra de baixo dos terrenos básicos de arte inteira, medida nas bordas dela. */
+function barraDeBaixo(g: Ctx, W: number, H: number): [number, number] {
+  // a barra pode ter borda dupla: vale o par de bordas mais próximas (o miolo da barra)
+  const t = trechosDeBorda(g, W, H, false, 0.8, 0.94, 0.3, 0.7, 0.7);
+  let melhor: [number, number] | null = null;
+  for (let i = 0; i < t.length; i++)
+    for (let k = i + 1; k < t.length; k++) {
+      const vao = t[k][0] - t[i][1];
+      if (vao >= 0.028 && vao <= 0.065 && (!melhor || vao < melhor[1] - melhor[0])) melhor = [t[i][1], t[k][0]];
+    }
+  return melhor ? [melhor[0] + 0.003, melhor[1] - 0.003] : [0.842, 0.892];
+}
+
+/** Troca o nome em inglês da barra de baixo pelo português, centralizado no mesmo ponto, com a mesma altura e cor. */
+function nomeNaBarraDeBaixo(g: Ctx, W: number, H: number, txt: string, t: Tinta, barra: [number, number]) {
+  const op: OpcoesDeLimpeza = {};
+  const ya = barra[0] * H, yb = barra[1] * H; // o miolo da barra inteiro (pega também as pernas do "p" e do "g")
+  const antes = mediana(g, t.x, ya, t.x2 - t.x, yb - ya);
+  const fundo = limparTexto(g, t.x - 0.01 * W, ya, t.x2 + 0.01 * W, yb, H, op);
+  // altura da maiúscula: a medida (letras como o "p" de Swamp atrapalham a medida) ou ~42% da barra, o que for maior
+  const cap = Math.min(0.03 * H, Math.max(0.014 * H, t.cap, (barra[1] - barra[0]) * H * 0.42));
+  const cor = t.cor && Math.abs(lum(t.cor) - lum(fundo || antes)) > 0.3 ? rgb(t.cor) : corDoTexto(op, fundo, antes);
+  const maxW = 0.48 * W; // entre o símbolo de mana e o da edição
+  fitLine(g, txt, FONT_T, 700, cap, 1e9);
+  const w = Math.min(g.measureText(txt).width, maxW);
+  g.fillStyle = cor;
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+  escreverAjustado(g, txt, (t.x + t.x2) / 2 - w / 2, t.base, FONT_T, 700, cap, maxW);
 }
 
 /** Molduras de 1997 a 2014: nome, linha de tipo e caixa de texto achados na imagem. */
