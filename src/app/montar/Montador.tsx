@@ -16,6 +16,34 @@ import { Acessorios } from "./Acessorios";
 import { useSituacoes, type Situacao } from "@/lib/traducao/carrinho";
 import type { CartItem, CatalogEntry } from "@/lib/types";
 
+/** Avisa embaixo da tela qual carta entrou no pedido (some sozinho em ~1 s). */
+function avisarAdicionada(texto: string) {
+  window.dispatchEvent(new CustomEvent("carta-adicionada", { detail: texto }));
+}
+
+function AvisoDeAdicionada() {
+  const [aviso, setAviso] = useState<{ texto: string; n: number } | null>(null);
+  useEffect(() => {
+    const ouvir = (e: Event) => setAviso((a) => ({ texto: (e as CustomEvent<string>).detail, n: (a?.n ?? 0) + 1 }));
+    window.addEventListener("carta-adicionada", ouvir);
+    return () => window.removeEventListener("carta-adicionada", ouvir);
+  }, []);
+  useEffect(() => {
+    if (!aviso) return;
+    const t = setTimeout(() => setAviso(null), 1200);
+    return () => clearTimeout(t);
+  }, [aviso]);
+  return (
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
+      {aviso && (
+        <div key={aviso.n} className="max-w-[90vw] truncate rounded-full bg-cream px-5 py-2.5 text-sm font-bold text-ink shadow-lg">
+          ✓ {aviso.texto}
+        </div>
+      )}
+    </div>
+  );
+}
+
 async function json<T>(res: Response): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) throw new Error(data.error ?? "Algo deu errado. Tente de novo.");
@@ -94,7 +122,10 @@ function Busca() {
               <button
                 type="button"
                 className="btn btn-ghost px-4 text-sm"
-                onClick={() => adicionar([{ entry, qty: 1 }], "pt")}
+                onClick={() => {
+                  adicionar([{ entry, qty: 1 }], "pt");
+                  avisarAdicionada(`${entry.pt?.printedName ?? entry.name} adicionada`);
+                }}
               >
                 Adicionar
               </button>
@@ -136,6 +167,12 @@ function Lista() {
         data.entries.map((entry, i) => ({ entry, qty: achadas[i]?.qty ?? 1 })),
         idioma,
       );
+      if (data.entries.length)
+        avisarAdicionada(
+          data.entries.length === 1
+            ? `${data.entries[0].pt?.printedName ?? data.entries[0].name} adicionada`
+            : `${data.entries.length} cartas adicionadas`,
+        );
       setTexto(data.notFound.join("\n"));
       setAviso(
         data.notFound.length
@@ -429,6 +466,7 @@ export function Montador({ tabela }: { tabela: Tabela }) {
           navegacao={{ posicao: posicaoArtes, total: itens.length, irPara: (n) => setArtesDe(itens[n]?.oracleId ?? null) }}
         />
       )}
+      <AvisoDeAdicionada />
     </>
   );
 }
