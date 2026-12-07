@@ -44,6 +44,8 @@ type ScryfallCard = ScryfallFace & {
   border_color?: string;
   full_art?: boolean;
   frame_effects?: string[];
+  /** "lowres" quando o Scryfall só tem uma imagem de baixa qualidade desta impressão. */
+  image_status?: string;
   card_faces?: ScryfallFace[];
   /** Cartas ligadas a esta: fichas que ela cria, a outra metade de um combo etc. */
   all_parts?: Array<{ id: string; component?: string; name?: string }>;
@@ -92,6 +94,7 @@ function toPrint(card: ScryfallCard): CardPrint | null {
     collectorNumber: card.collector_number,
     image,
     meta: metaDaImpressao(card),
+    ...(card.image_status === "lowres" ? { baixaResolucao: true } : {}),
   };
 }
 

@@ -72,7 +72,7 @@ export function useSituacoes(itens: CartItem[]) {
       const podeTraduzir = Boolean(tr && molde && item.en.meta) && !conferindo;
       return {
         modo: modoDoTexto(item, podeTraduzir),
-        print: impressaoEscolhida(item),
+        print: impressaoEscolhida(item, podeTraduzir),
         podeTraduzir,
         carregando: t.buscando(item.en.meta, 0, nome) || conferindo,
         arteEspecial,

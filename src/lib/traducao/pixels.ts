@@ -1255,7 +1255,7 @@ export function extensaoTexto(g: Ctx, x0: number, y0: number, x1: number, y1: nu
  * baixo, com o vão típico entre elas. Devolve quanto ela está deslocada em
  * relação à moldura padrão (0 se não achar).
  */
-export function ajusteBarra(g: Ctx, W: number, H: number, ya: number, yb: number, topoPadrao: number, vaoMin: number, vaoMax: number): number {
+export function ajusteBarra(g: Ctx, W: number, H: number, ya: number, yb: number, topoPadrao: number, vaoMin: number, vaoMax: number, maxDy = 0.05): number {
   try {
     const t = trechosDeBorda(g, W, H, false, ya, yb, 0.25, 0.7, 0.7);
     let melhor: number | null = null;
@@ -1267,7 +1267,7 @@ export function ajusteBarra(g: Ctx, W: number, H: number, ya: number, yb: number
           if (melhor == null || Math.abs(dy) < Math.abs(melhor)) melhor = dy;
         }
       }
-    return melhor != null && Math.abs(melhor) < 0.05 ? melhor : 0;
+    return melhor != null && Math.abs(melhor) < maxDy ? melhor : 0;
   } catch {
     return 0;
   }
@@ -1353,4 +1353,100 @@ export function barrasPainel(g: Ctx, W: number, H: number): BarrasDoPainel | nul
   if (nome[1] - nome[0] < 0.04 || tipo[1] - tipo[0] < 0.04) return null;
   if (lum(mediana(g, 0.5 * W, nome[0] * H, 0.4 * W, (nome[1] - nome[0]) * H)) > 0.3) return null; // barras escuras
   return { nome, tipo };
+}
+
+/**
+ * Depois de apagar o texto: tira o que sobrou de pequeno (o miolo de um símbolo,
+ * um ponto, o travessão do autor da ambientação) e a linha fina que separa as
+ * regras da ambientação no original, que ficaria cortando o texto novo.
+ * Cada sobra é preenchida com o fundo à volta dela. Áreas `protegido` ficam como estão.
+ */
+export function limparSobras(g: Ctx, x0: number, y0: number, x1: number, y1: number, H: number, protegido?: (x: number, y: number) => boolean) {
+  const X = Math.max(0, Math.round(x0)), Y = Math.max(0, Math.round(y0));
+  const w = Math.min(g.canvas.width, Math.round(x1)) - X, h = Math.min(g.canvas.height, Math.round(y1)) - Y;
+  if (w < 20 || h < 20) return;
+  const img = g.getImageData(X, Y, w, h), d = img.data, N = w * h;
+  const L = new Float32Array(N);
+  for (let j = 0; j < N; j++) L[j] = (0.299 * d[j * 4] + 0.587 * d[j * 4 + 1] + 0.114 * d[j * 4 + 2]) / 255;
+  const soma = somador(w, h);
+  const r = Math.max(3, Math.round(H * 0.008));
+  const SL = integral(w, h, (j) => L[j]);
+  const mudar = new Uint8Array(N);
+  const margem = Math.max(2, Math.round(H * 0.004));
+
+  // 1) linha separadora: uma faixa de 1 a 3 px que atravessa quase toda a largura
+  const passo = Math.max(2, Math.round(H * 0.004));
+  for (let y = passo; y < h - passo; y++) {
+    let mesmoLado = 0, sinal = 0, total = 0;
+    for (let x = Math.round(w * 0.06); x < w * 0.94; x++) {
+      const j = y * w + x, viz = (L[j - passo * w] + L[j + passo * w]) / 2, dif = L[j] - viz;
+      total++;
+      if (Math.abs(dif) > 0.035) {
+        const s2 = Math.sign(dif);
+        if (!sinal) sinal = s2;
+        if (s2 === sinal) mesmoLado++;
+      }
+    }
+    if (mesmoLado / total > 0.55) for (let x = 0; x < w; x++) mudar[y * w + x] = 1;
+  }
+
+  // 2) sobras pequenas: manchas que destoam do fundo suavizado e cabem num quadradinho
+  const fora = new Uint8Array(N);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const n = (Math.min(w, x + r + 1) - Math.max(0, x - r)) * (Math.min(h, y + r + 1) - Math.max(0, y - r));
+      const media = soma(SL, x - r, y - r, x + r + 1, y + r + 1) / n;
+      if (Math.abs(L[y * w + x] - media) > 0.07) fora[y * w + x] = 1;
+    }
+  const maxLado = H * 0.032, maxArea = (H * 0.018) ** 2;
+  const visto = new Uint8Array(N), pilha: number[] = [], comp: number[] = [];
+  for (let s0 = 0; s0 < N; s0++) {
+    if (!fora[s0] || visto[s0]) continue;
+    comp.length = 0;
+    pilha.push(s0);
+    visto[s0] = 1;
+    let xa = w, xb = 0, ya = h, yb = 0;
+    while (pilha.length) {
+      const j = pilha.pop()!, x = j % w, y = (j / w) | 0;
+      comp.push(j);
+      if (x < xa) xa = x;
+      if (x > xb) xb = x;
+      if (y < ya) ya = y;
+      if (y > yb) yb = y;
+      for (const k of [j - 1, j + 1, j - w, j + w]) {
+        if (k < 0 || k >= N || visto[k] || !fora[k]) continue;
+        if ((k === j - 1 && x === 0) || (k === j + 1 && x === w - 1)) continue;
+        visto[k] = 1;
+        pilha.push(k);
+      }
+    }
+    // encostada na borda da área é moldura; grande é desenho
+    if (xa < margem || ya < margem || xb >= w - margem || yb >= h - margem) continue;
+    // traço fino e comprido (o travessão do autor da ambientação) também é sobra
+    const traco = yb - ya <= H * 0.008 && xb - xa <= H * 0.07;
+    if (!traco && (xb - xa > maxLado || yb - ya > maxLado || comp.length > maxArea)) continue;
+    for (const j of comp) mudar[j] = 1;
+  }
+
+  // preenche com a média do fundo em volta (sem os pixels que vão mudar)
+  const SR = integral(w, h, (j) => (mudar[j] ? 0 : d[j * 4]));
+  const SG = integral(w, h, (j) => (mudar[j] ? 0 : d[j * 4 + 1]));
+  const SB = integral(w, h, (j) => (mudar[j] ? 0 : d[j * 4 + 2]));
+  const SN = integral(w, h, (j) => (mudar[j] ? 0 : 1));
+  let algum = false;
+  for (let j = 0; j < N; j++) {
+    if (!mudar[j]) continue;
+    const x = j % w, y = (j / w) | 0;
+    if (protegido?.(X + x, Y + y)) continue;
+    for (let rr = r; rr <= r * 6; rr *= 2) {
+      const n = soma(SN, x - rr, y - rr, x + rr + 1, y + rr + 1);
+      if (n < 4) continue;
+      d[j * 4] = soma(SR, x - rr, y - rr, x + rr + 1, y + rr + 1) / n;
+      d[j * 4 + 1] = soma(SG, x - rr, y - rr, x + rr + 1, y + rr + 1) / n;
+      d[j * 4 + 2] = soma(SB, x - rr, y - rr, x + rr + 1, y + rr + 1) / n;
+      algum = true;
+      break;
+    }
+  }
+  if (algum) g.putImageData(img, X, Y);
 }

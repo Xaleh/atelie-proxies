@@ -27,6 +27,7 @@ import {
   extensaoTexto,
   limitesFaixa,
   limparTexto,
+  limparSobras,
   linhasContornadas,
   linhasFundoLiso,
   lum,
@@ -324,6 +325,32 @@ function drawSym(g: Ctx, sym: string, x: number, base: number, size: number): nu
 }
 
 type Token = { sym?: string; sp?: boolean; w?: string; it?: boolean };
+
+/**
+ * Parágrafo do texto de regras pronto para desenhar: o marcador "•" ganha o
+ * espaço depois dele, e a palavra de habilidade ou o nome do modo no começo
+ * ("Aterragem —", "• Vender contrabando —") sai em itálico, como nas impressas.
+ */
+function tokensDoParagrafo(p: string): Token[] {
+  const texto = p.replace(/^\u2022\s*/, "\u2022 ");
+  const m = texto.match(/^(\u2022\s)?([^\u2014{}().:;,]{2,40}?)\s\u2014\s/);
+  const toks = tokenize(texto);
+  if (!m || m[2].trim().split(/\s+/).length > 4) return toks;
+  // marca em itálico as palavras até o travessão (sem o marcador)
+  let resta = m[2].trim().split(/\s+/).length + 1;
+  let comecou = !m[1];
+  for (const t of toks) {
+    if (resta <= 0) break;
+    if (!t.w) continue;
+    if (!comecou) {
+      comecou = true;
+      continue;
+    }
+    t.it = true;
+    resta--;
+  }
+  return toks;
+}
 type TokenNaLinha = Token & { x: number };
 
 function tokenize(text: string, forceItalic = false): Token[] {
@@ -383,8 +410,8 @@ type Plano = {
 // O texto é dimensionado pela altura da letra minúscula (altura-x), como nas cartas impressas.
 // Só diminui se não couber.
 function planejarTexto(g: Ctx, paras: string[], flavor: string, box: Area, xh: number, emL: boolean): Plano {
-  // os símbolos ficam sempre no tamanho da carta original (o da letra no tamanho padrão); só as letras diminuem
-  const size = xh / alturaX(g), symSize = Math.max(size, (box.symX || box.maxX || xh) / alturaX(g));
+  // os símbolos acompanham o tamanho das letras: quando o texto diminui para caber, eles diminuem junto
+  const size = xh / alturaX(g), symSize = size;
   // medidas tiradas das cartas impressas
   const lh = xh * 2.22, lhSym = Math.max(lh, alturaCap(g) * symSize * 1.5), pg = xh * 0.85, gapSabor = xh * 2.1;
   const limite = emL ? (box.fundo ?? box.y + box.h) : box.y + box.h;
@@ -392,7 +419,7 @@ function planejarTexto(g: Ctx, paras: string[], flavor: string, box: Area, xh: n
   const largura = (y: number) => (box.y + y + lh > ptY ? (box.ptW ?? box.w) : box.w);
   const linhas: Plano["linhas"] = [];
   let y = 0, sep: number | null = null;
-  const blocos = paras.map((p) => ({ toks: tokenize(p), sabor: false }));
+  const blocos = paras.map((p) => ({ toks: tokensDoParagrafo(p), sabor: false }));
   if (flavor) blocos.push({ toks: tokenize(flavor, true), sabor: true });
   setFont(g, size);
   const spW = g.measureText(" ").width;
@@ -437,15 +464,25 @@ function planejarTexto(g: Ctx, paras: string[], flavor: string, box: Area, xh: n
 }
 
 function layoutText(g: Ctx, tr: { texto: string; sabor: string }, box: Caixa, color: string) {
-  const paras = String(tr.texto || "").split(/\n+/).map((s) => s.trim()).filter(Boolean);
-  const flavor = String(tr.sabor || "").trim();
-  const procurar = (emL: boolean): Plano => {
+  let paras = String(tr.texto || "").split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  let flavor = String(tr.sabor || "").trim();
+  const procurar = (emL: boolean, minimo = box.minX): Plano => {
     for (let xh = box.maxX; ; xh *= 0.97) {
       const p = planejarTexto(g, paras, flavor, box, xh, emL);
-      if (p.cabe || xh <= box.minX) return p;
+      if (p.cabe || xh <= minimo) return p;
     }
   };
-  let plan = procurar(false), emL = false;
+  // Não coube nem no menor tamanho: primeiro sai a ambientação, depois os lembretes entre
+  // parênteses e, só então, a letra diminui mais um pouco. O texto nunca passa da caixa.
+  if (!procurar(false).cabe) {
+    flavor = "";
+    if (!procurar(false).cabe) {
+      const semLembrete = paras.map((p) => p.replace(/\s*\([^()]*\)/g, "").trim()).filter(Boolean);
+      if (semLembrete.length) paras = semLembrete;
+    }
+  }
+  const minimoFinal = procurar(false).cabe ? box.minX : box.minX * 0.8;
+  let plan = procurar(false, minimoFinal), emL = false;
   // texto longo: tenta correr também pelo espaço ao lado da caixa de P/R, se isso deixar a letra maior
   if (box.ptY && plan.xh < box.maxX * 0.995) {
     const l = procurar(true);
@@ -619,7 +656,8 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   // nunca passa do começo do custo de mana: o menor entre o medido e o calculado pelo número de símbolos
   const nx1 = Math.min(nSym && lfN.livre < 0.94 * W ? lfN.livre - 0.006 * W : W, (N.right - nSym * N.sym - 0.012) * W);
   const txNome = iconeEsperado ? (lfN.txLetra && lfN.txLetra < 0.2 * W ? lfN.txLetra : 0.155 * W) : N.tx * W;
-  trocarTextoBarra(g, W, H, tr.nome || info.nome, N.base * H, N.cap * H, ny0, ny1, { x0: nx0, x1: nx1 }, nx1, txNome);
+  // nome igual em português (Basim Ibn Ishaq): fica o original, com a letra e o estilo da moldura
+  if (!mesmoNome(tr.nome, info.nome)) trocarTextoBarra(g, W, H, tr.nome || info.nome, N.base * H, N.cap * H, ny0, ny1, { x0: nx0, x1: nx1 }, nx1, txNome);
   // tipo
   const Ty = { ...GEO.type, y0: GEO.type.y0 + dy, y1: GEO.type.y1 + dy, base: GEO.type.base + dy }, yy0 = Ty.y0 * H, yy1 = Ty.y1 * H;
   const lfT = limitesFaixa(g, W, H, yy0, yy1, { tx: Ty.tx });
@@ -673,6 +711,9 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
     }
   });
   const color = corDoTexto(corDaCaixa, fundoDaCaixa, col);
+  // o que a limpeza deixou para trás (miolo de símbolo, travessão, linha da ambientação)
+  // (duas passadas: a primeira solta o que estava grudado em outra sobra)
+  for (let passada = 0; passada < 2; passada++) for (const q of rects) limparSobras(g, Math.max(0.045 * W, q[0] - 0.025 * W), q[1], q[0] + q[2], q[1] + q[3], H, op.protegido);
   g.restore();
   const ptL = Math.min(ptY, T.ptTop * H, ind ? 0.822 * H : Infinity); // onde o texto passa a desviar do P/R
   const top = ty0 + 0.006 * H, bottom = pt ? ptL - 0.004 * H : T.fundo * H;
@@ -698,8 +739,24 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   if (meta.layout === "modal_dfc" && outra) faixaDoVerso(g, W, H, outra.tipo);
 }
 
-/** A carta tem o selo holográfico (oval prateado no pé, só em raras e míticas)? */
+const mesmoNome = (a: string | undefined, b: string) => !a || a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * Há algo sólido no pé da caixa, no centro: o selo holográfico (oval prateado das
+ * raras e míticas) ou o triângulo das molduras sem borda e de arte estendida?
+ * Texto comum que passe ali cobre só uma parte da área.
+ */
 function seloHolografico(g: Ctx, W: number, H: number): boolean {
+  if (seloPrateado(g, W, H)) return true;
+  const x = Math.round(0.487 * W), w = Math.max(2, Math.round(0.026 * W)), y = Math.round(0.914 * H), h = Math.max(2, Math.round(0.014 * H));
+  const papel = mediana(g, 0.3 * W, 0.86 * H, 0.4 * W, 0.03 * H);
+  const d = g.getImageData(x, y, w, h).data;
+  let diferente = 0;
+  for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - papel[0]) + Math.abs(d[i + 1] - papel[1]) + Math.abs(d[i + 2] - papel[2]) > 120) diferente++;
+  return diferente > (d.length / 4) * 0.7;
+}
+
+function seloPrateado(g: Ctx, W: number, H: number): boolean {
   const x = Math.round(0.475 * W), w = Math.max(2, Math.round(0.05 * W)), y = Math.round(0.924 * H), h = Math.max(2, Math.round(0.018 * H));
   const d = g.getImageData(x, y, w, h).data;
   let claro = 0;
@@ -1250,7 +1307,8 @@ function moldeAutomatico(g: Ctx, W: number, H: number, meta: MetaDeImpressao, fa
   else if (meta.frame === "1997" || meta.frame === "2003") return moldeClassico(g, W, H, meta, info, tr);
   else if (basicoDeArteInteira(meta)) moldeBasico(g, W, H, info, tr);
   else if (ehAventura(meta) && tr.aventura && (meta.efeitos ?? []).includes("showcase")) moldeAventuraLivro(g, W, H, meta, tr, tr.aventura);
-  else moldeModerno(g, W, H, meta, face, info, tr, d.dy || ajusteBarra(g, W, H, 0.52, 0.7, 0.571, 0.032, 0.05));
+  // a barra de tipo pode estar bem mais baixa (arte estendida, como em Danar)
+  else moldeModerno(g, W, H, meta, face, info, tr, d.dy || ajusteBarra(g, W, H, 0.52, 0.7, 0.571, 0.032, 0.05, 0.085));
   trocaIdiomaRodape(g, W, H, "PT");
 }
 
