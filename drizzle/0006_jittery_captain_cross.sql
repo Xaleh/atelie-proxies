@@ -1,0 +1,1 @@
+ALTER TABLE `order_items` ADD `kind` text DEFAULT 'carta' NOT NULL;

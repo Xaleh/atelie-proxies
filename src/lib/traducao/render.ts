@@ -27,6 +27,8 @@ import {
   extensaoTexto,
   limitesFaixa,
   limparTexto,
+  limparSobras,
+  bordaDeBaixoDaCaixa,
   linhasContornadas,
   linhasFundoLiso,
   lum,
@@ -324,6 +326,32 @@ function drawSym(g: Ctx, sym: string, x: number, base: number, size: number): nu
 }
 
 type Token = { sym?: string; sp?: boolean; w?: string; it?: boolean };
+
+/**
+ * Parágrafo do texto de regras pronto para desenhar: o marcador "•" ganha o
+ * espaço depois dele, e a palavra de habilidade ou o nome do modo no começo
+ * ("Aterragem —", "• Vender contrabando —") sai em itálico, como nas impressas.
+ */
+function tokensDoParagrafo(p: string): Token[] {
+  const texto = p.replace(/^\u2022\s*/, "\u2022 ");
+  const m = texto.match(/^(\u2022\s)?([^\u2014{}().:;,]{2,40}?)\s\u2014\s/);
+  const toks = tokenize(texto);
+  if (!m || m[2].trim().split(/\s+/).length > 4) return toks;
+  // marca em itálico as palavras até o travessão (sem o marcador)
+  let resta = m[2].trim().split(/\s+/).length + 1;
+  let comecou = !m[1];
+  for (const t of toks) {
+    if (resta <= 0) break;
+    if (!t.w) continue;
+    if (!comecou) {
+      comecou = true;
+      continue;
+    }
+    t.it = true;
+    resta--;
+  }
+  return toks;
+}
 type TokenNaLinha = Token & { x: number };
 
 function tokenize(text: string, forceItalic = false): Token[] {
@@ -383,8 +411,8 @@ type Plano = {
 // O texto é dimensionado pela altura da letra minúscula (altura-x), como nas cartas impressas.
 // Só diminui se não couber.
 function planejarTexto(g: Ctx, paras: string[], flavor: string, box: Area, xh: number, emL: boolean): Plano {
-  // os símbolos ficam sempre no tamanho da carta original (o da letra no tamanho padrão); só as letras diminuem
-  const size = xh / alturaX(g), symSize = Math.max(size, (box.symX || box.maxX || xh) / alturaX(g));
+  // os símbolos acompanham o tamanho das letras: quando o texto diminui para caber, eles diminuem junto
+  const size = xh / alturaX(g), symSize = size;
   // medidas tiradas das cartas impressas
   const lh = xh * 2.22, lhSym = Math.max(lh, alturaCap(g) * symSize * 1.5), pg = xh * 0.85, gapSabor = xh * 2.1;
   const limite = emL ? (box.fundo ?? box.y + box.h) : box.y + box.h;
@@ -392,7 +420,7 @@ function planejarTexto(g: Ctx, paras: string[], flavor: string, box: Area, xh: n
   const largura = (y: number) => (box.y + y + lh > ptY ? (box.ptW ?? box.w) : box.w);
   const linhas: Plano["linhas"] = [];
   let y = 0, sep: number | null = null;
-  const blocos = paras.map((p) => ({ toks: tokenize(p), sabor: false }));
+  const blocos = paras.map((p) => ({ toks: tokensDoParagrafo(p), sabor: false }));
   if (flavor) blocos.push({ toks: tokenize(flavor, true), sabor: true });
   setFont(g, size);
   const spW = g.measureText(" ").width;
@@ -437,15 +465,25 @@ function planejarTexto(g: Ctx, paras: string[], flavor: string, box: Area, xh: n
 }
 
 function layoutText(g: Ctx, tr: { texto: string; sabor: string }, box: Caixa, color: string) {
-  const paras = String(tr.texto || "").split(/\n+/).map((s) => s.trim()).filter(Boolean);
-  const flavor = String(tr.sabor || "").trim();
-  const procurar = (emL: boolean): Plano => {
+  let paras = String(tr.texto || "").split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  let flavor = String(tr.sabor || "").trim();
+  const procurar = (emL: boolean, minimo = box.minX): Plano => {
     for (let xh = box.maxX; ; xh *= 0.97) {
       const p = planejarTexto(g, paras, flavor, box, xh, emL);
-      if (p.cabe || xh <= box.minX) return p;
+      if (p.cabe || xh <= minimo) return p;
     }
   };
-  let plan = procurar(false), emL = false;
+  // Não coube nem no menor tamanho: primeiro sai a ambientação, depois os lembretes entre
+  // parênteses e, só então, a letra diminui mais um pouco. O texto nunca passa da caixa.
+  if (!procurar(false).cabe) {
+    flavor = "";
+    if (!procurar(false).cabe) {
+      const semLembrete = paras.map((p) => p.replace(/\s*\([^()]*\)/g, "").trim()).filter(Boolean);
+      if (semLembrete.length) paras = semLembrete;
+    }
+  }
+  const minimoFinal = procurar(false).cabe ? box.minX : box.minX * 0.8;
+  let plan = procurar(false, minimoFinal), emL = false;
   // texto longo: tenta correr também pelo espaço ao lado da caixa de P/R, se isso deixar a letra maior
   if (box.ptY && plan.xh < box.maxX * 0.995) {
     const l = procurar(true);
@@ -619,7 +657,8 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   // nunca passa do começo do custo de mana: o menor entre o medido e o calculado pelo número de símbolos
   const nx1 = Math.min(nSym && lfN.livre < 0.94 * W ? lfN.livre - 0.006 * W : W, (N.right - nSym * N.sym - 0.012) * W);
   const txNome = iconeEsperado ? (lfN.txLetra && lfN.txLetra < 0.2 * W ? lfN.txLetra : 0.155 * W) : N.tx * W;
-  trocarTextoBarra(g, W, H, tr.nome || info.nome, N.base * H, N.cap * H, ny0, ny1, { x0: nx0, x1: nx1 }, nx1, txNome);
+  // nome igual em português (Basim Ibn Ishaq): fica o original, com a letra e o estilo da moldura
+  if (!mesmoNome(tr.nome, info.nome)) trocarTextoBarra(g, W, H, tr.nome || info.nome, N.base * H, N.cap * H, ny0, ny1, { x0: nx0, x1: nx1 }, nx1, txNome);
   // tipo
   const Ty = { ...GEO.type, y0: GEO.type.y0 + dy, y1: GEO.type.y1 + dy, base: GEO.type.base + dy }, yy0 = Ty.y0 * H, yy1 = Ty.y1 * H;
   const lfT = limitesFaixa(g, W, H, yy0, yy1, { tx: Ty.tx });
@@ -632,7 +671,12 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   const T = { ...GEO.text, y0: GEO.text.y0 + dy }, ext = extensaoTexto(g, GEO.text.x0 * W, (GEO.text.y0 + dy) * H, GEO.text.x1 * W, 0.88 * H);
   // a limpeza começa um pouco antes da primeira letra: a moldura em volta da caixa fica intacta
   const tx0 = ext && ext[0] - 0.01 * W > T.x0 * W ? Math.min(ext[0] - 0.01 * W, 0.085 * W) : T.x0 * W;
-  const tx1 = T.x1 * W, ty0 = T.y0 * H, ty1 = T.y1 * H, pt = info.temPT;
+  // caixa mais curta que a padrão (moldura gravada de Assassin's Creed): a borda de baixo fica intacta
+  const borda = bordaDeBaixoDaCaixa(g, W, H);
+  const caixaCurta = borda != null && borda < 0.915 && borda > 0.86;
+  // caixa mais estreita: o texto original começa bem depois da posição padrão
+  const recuo = ext && ext[0] > 0.093 * W ? ext[0] - T.tx * W : 0;
+  const tx1 = T.x1 * W, ty0 = T.y0 * H, ty1 = caixaCurta ? borda * H - 0.003 * H : T.y1 * H, pt = info.temPT;
   const col = mediana(g, tx0, ty0, tx1 - tx0, (T.ptTop - T.y0) * H);
   const ptY = pt ? acharTopoPR(g, W, H, col, T.ptTop * H) : ty1;
   const rects: Quadro[] = pt
@@ -673,16 +717,20 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
     }
   });
   const color = corDoTexto(corDaCaixa, fundoDaCaixa, col);
+  // o que a limpeza deixou para trás (miolo de símbolo, travessão, linha da ambientação)
+  // (duas passadas: a primeira solta o que estava grudado em outra sobra)
+  for (let passada = 0; passada < 2; passada++) for (const q of rects) limparSobras(g, Math.max(0.05 * W, q[0] - 0.012 * W), q[1], q[0] + q[2], q[1] + q[3], H, op.protegido);
   g.restore();
   const ptL = Math.min(ptY, T.ptTop * H, ind ? 0.822 * H : Infinity); // onde o texto passa a desviar do P/R
-  const top = ty0 + 0.006 * H, bottom = pt ? ptL - 0.004 * H : T.fundo * H;
+  const fundoDaCaixaTxt = caixaCurta ? Math.min(T.fundo * H, borda * H - 0.02 * H) : T.fundo * H;
+  const top = ty0 + 0.006 * H, bottom = pt ? ptL - 0.004 * H : fundoDaCaixaTxt;
   const fundoTxt = meta.layout === "modal_dfc" ? 0.868 * H : bottom; // a faixa do verso fica livre
   layoutText(
     g,
     tr,
     {
-      x: T.tx * W,
-      w: (T.tr - T.tx) * W,
+      x: T.tx * W + recuo,
+      w: (T.tr - T.tx) * W - 2 * recuo,
       y: top,
       h: Math.min(bottom, fundoTxt) - top,
       maxX: centrado ? 0.021 * H : 0.0165 * H,
@@ -698,8 +746,24 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   if (meta.layout === "modal_dfc" && outra) faixaDoVerso(g, W, H, outra.tipo);
 }
 
-/** A carta tem o selo holográfico (oval prateado no pé, só em raras e míticas)? */
+const mesmoNome = (a: string | undefined, b: string) => !a || a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * Há algo sólido no pé da caixa, no centro: o selo holográfico (oval prateado das
+ * raras e míticas) ou o triângulo das molduras sem borda e de arte estendida?
+ * Texto comum que passe ali cobre só uma parte da área.
+ */
 function seloHolografico(g: Ctx, W: number, H: number): boolean {
+  if (seloPrateado(g, W, H)) return true;
+  const x = Math.round(0.487 * W), w = Math.max(2, Math.round(0.026 * W)), y = Math.round(0.914 * H), h = Math.max(2, Math.round(0.014 * H));
+  const papel = mediana(g, 0.3 * W, 0.86 * H, 0.4 * W, 0.03 * H);
+  const d = g.getImageData(x, y, w, h).data;
+  let diferente = 0;
+  for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - papel[0]) + Math.abs(d[i + 1] - papel[1]) + Math.abs(d[i + 2] - papel[2]) > 120) diferente++;
+  return diferente > (d.length / 4) * 0.7;
+}
+
+function seloPrateado(g: Ctx, W: number, H: number): boolean {
   const x = Math.round(0.475 * W), w = Math.max(2, Math.round(0.05 * W)), y = Math.round(0.924 * H), h = Math.max(2, Math.round(0.018 * H));
   const d = g.getImageData(x, y, w, h).data;
   let claro = 0;
@@ -1250,8 +1314,24 @@ function moldeAutomatico(g: Ctx, W: number, H: number, meta: MetaDeImpressao, fa
   else if (meta.frame === "1997" || meta.frame === "2003") return moldeClassico(g, W, H, meta, info, tr);
   else if (basicoDeArteInteira(meta)) moldeBasico(g, W, H, info, tr);
   else if (ehAventura(meta) && tr.aventura && (meta.efeitos ?? []).includes("showcase")) moldeAventuraLivro(g, W, H, meta, tr, tr.aventura);
-  else moldeModerno(g, W, H, meta, face, info, tr, d.dy || ajusteBarra(g, W, H, 0.52, 0.7, 0.571, 0.032, 0.05));
+  // a barra de tipo pode estar bem mais baixa (arte estendida, como em Danar)
+  else moldeModerno(g, W, H, meta, face, info, tr, d.dy || ajusteBarra(g, W, H, 0.52, 0.7, 0.571, 0.032, 0.05, 0.085));
   trocaIdiomaRodape(g, W, H, "PT");
+}
+
+/**
+ * Habilidades de mana ("{T}: Add {G}.") ficam como no original, em inglês: todo
+ * jogador entende, e os símbolos saem exatamente como na carta. Só troca quando
+ * o português e o inglês têm o mesmo número dessas linhas (para não embaralhar).
+ */
+function manterAdd(pt: string, en: string): string {
+  const ehMana = (l: string, p: RegExp) => p.test(l.trim());
+  // só a habilidade simples: custo, "Add" e símbolos ("{T}: Add {W}, {U}, or {B}.")
+  const ADD = /^\(?\{[^}]+\}(,\s*\{[^}]+\})*:\s*Add((,|\s|or|\{[^}]+\})+)\.\)?$/, ADICIONE = /^\(?(\{[^}]+\}(,\s*)?)+:\s*Adicione\b/;
+  const linhasPt = pt.split("\n"), daEn = en.split("\n").filter((l) => ehMana(l, ADD));
+  if (!daEn.length || linhasPt.filter((l) => ehMana(l, ADICIONE)).length !== daEn.length) return pt;
+  let k = 0;
+  return linhasPt.map((l) => (ehMana(l, ADICIONE) ? daEn[k++].trim() : l)).join("\n");
 }
 
 /**
@@ -1280,7 +1360,7 @@ export async function renderizarTraducao(
   const texto: TextoParaDesenhar = {
     nome: tr.nome,
     tipo: tr.tipo,
-    texto: conferirSimbolos(tr.texto, info.texto).texto,
+    texto: manterAdd(conferirSimbolos(tr.texto, info.texto).texto, info.texto),
     sabor: info.sabor ? tr.sabor : "",
   };
   if (aventura && tr.aventura)
@@ -1397,22 +1477,23 @@ function trocaIdiomaRodape(g: Ctx, W: number, H: number, codigo: string) {
   }
 }
 
-const cacheDeImagens = new Map<string, Promise<ImageBitmap>>();
+// Guarda o arquivo da imagem (comprimido), não a imagem aberta: aberta, cada carta
+// ocupa cerca de 1,3 MB, e um lote de centenas de cartas travava o navegador.
+const cacheDeImagens = new Map<string, Promise<Blob>>();
 
 /** Baixa uma imagem do Scryfall uma vez só por endereço. */
-export function imagemDaCarta(url: string): Promise<ImageBitmap> {
+/** Imagem da carta aberta para desenhar. Quem pede fecha (`close()`) depois de usar. */
+export async function imagemDaCarta(url: string): Promise<ImageBitmap> {
   let p = cacheDeImagens.get(url);
   if (!p) {
-    p = fetch(url, { mode: "cors" })
-      .then((r) => {
-        if (!r.ok) throw new Error(`Não consegui baixar a imagem da carta (${r.status}).`);
-        return r.blob();
-      })
-      .then((b) => createImageBitmap(b));
+    p = fetch(url, { mode: "cors" }).then((r) => {
+      if (!r.ok) throw new Error(`Não consegui baixar a imagem da carta (${r.status}).`);
+      return r.blob();
+    });
     p.catch(() => cacheDeImagens.delete(url));
     cacheDeImagens.set(url, p);
   }
-  return p;
+  return createImageBitmap(await p);
 }
 
 const cacheDeConferencias = new Map<string, Promise<boolean>>();
@@ -1425,7 +1506,8 @@ const cacheDeConferencias = new Map<string, Promise<boolean>>();
 export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise<boolean> {
   let p = cacheDeConferencias.get(url);
   if (!p) {
-    p = (async () => {
+    // na mesma fila das prévias: uma carta por vez, sem congelar a página
+    p = vez(async () => {
       let bmp: ImageBitmap;
       try {
         bmp = await imagemDaCarta(url);
@@ -1438,6 +1520,7 @@ export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise
       c.height = bmp.height;
       const g = c.getContext("2d", { willReadFrequently: true })!;
       g.drawImage(bmp, 0, 0);
+      bmp.close();
       try {
         return acharDiagramacao(g, c.width, c.height, meta, meta.faces[0]) !== null;
       } catch {
@@ -1445,7 +1528,7 @@ export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise
       } finally {
         c.width = c.height = 0;
       }
-    })();
+    });
     cacheDeConferencias.set(url, p);
   }
   return p;
@@ -1454,19 +1537,26 @@ export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise
 const cacheDePrevias = new Map<string, Promise<string>>();
 let rodando = 0;
 const fila: Array<() => void> = [];
+/** Prévias das cartas na tela passam na frente das conferências do lote inteiro. */
+const filaDaFrente: Array<() => void> = [];
 
-async function vez<T>(fn: () => Promise<T>): Promise<T> {
-  if (rodando >= 2) await new Promise<void>((r) => fila.push(r));
+async function vez<T>(fn: () => Promise<T>, naFrente = false): Promise<T> {
+  if (rodando >= 2) await new Promise<void>((r) => (naFrente ? filaDaFrente : fila).push(r));
   rodando++;
+  // deixa o navegador respirar entre uma carta e outra (o desenho trava a página enquanto roda)
+  await new Promise<void>((ok) => setTimeout(ok, 0));
   try {
     return await fn();
   } finally {
     rodando--;
-    fila.shift()?.();
+    (filaDaFrente.shift() ?? fila.shift())?.();
   }
 }
 
-/** Prévia em JPEG (data URL) da carta traduzida, guardada por combinação. */
+/**
+ * Prévia em JPEG da carta traduzida, guardada por combinação. Devolve um
+ * endereço blob: (bem mais leve que um data URL quando há centenas de cartas).
+ */
 export function previaTraduzida(
   url: string,
   meta: MetaDeImpressao,
@@ -1478,11 +1568,18 @@ export function previaTraduzida(
   let p = cacheDePrevias.get(chave);
   if (!p) {
     p = vez(async () => {
-      const c = await renderizarTraducao(await imagemDaCarta(url), meta, face, tr, molde);
-      const dado = c.toDataURL("image/jpeg", 0.88);
+      const bmp = await imagemDaCarta(url);
+      let c: HTMLCanvasElement;
+      try {
+        c = await renderizarTraducao(bmp, meta, face, tr, molde);
+      } finally {
+        bmp.close();
+      }
+      const blob = await new Promise<Blob | null>((ok) => c.toBlob(ok, "image/jpeg", 0.88));
+      const dado = blob ? URL.createObjectURL(blob) : c.toDataURL("image/jpeg", 0.88);
       c.width = c.height = 0;
       return dado;
-    });
+    }, true);
     p.catch(() => cacheDePrevias.delete(chave));
     cacheDePrevias.set(chave, p);
   }

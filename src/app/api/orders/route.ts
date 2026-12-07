@@ -21,7 +21,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ code: order.code, token: order.token }, { status: 201 });
     } catch (err) {
       if (!(err instanceof PedidoRecusado)) throw err;
-      if (err.motivo === "limite") {
+      if (err.motivo === "limite" || err.motivo === "itens") {
         return NextResponse.json({ error: "Confira os dados do pedido.", erros: { itens: err.message }, tabela }, { status: 400 });
       }
       // preço ou catálogo mudou: devolve a tabela em vigor para a tela refazer a conta

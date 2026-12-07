@@ -348,7 +348,8 @@ function Tile({ item, sit, onArtes, copia }: { item: CartItem; sit: Situacao; on
 }
 
 function Resumo({ emPortugues, semPt, versos, tabela, linhas }: { emPortugues: number; semPt: number; versos: number; tabela: Tabela; linhas: Linha[] }) {
-  const { quantidade } = useCart();
+  const { quantidade, fichas } = useCart();
+  const nFichas = fichas.reduce((n, f) => n + f.qty, 0);
   const { valores } = tabela;
   const totais = calcularPedido(tabela, quantidade, "retirada", linhas);
   const proxima = proximaFaixa(valores, quantidade);
@@ -360,7 +361,8 @@ function Resumo({ emPortugues, semPt, versos, tabela, linhas }: { emPortugues: n
         {[
           ["Cartas", quantidade],
           ["Em português", emPortugues],
-          ["Folhas A4", folhas(quantidade + versos)],
+          ...(nFichas > 0 ? [["Fichas (grátis)", nFichas]] : []),
+          ["Folhas A4", folhas(quantidade + versos + nFichas)],
         ].map(([rotulo, valor]) => (
           <div key={rotulo} className="flex justify-between gap-3">
             <dt>{rotulo}</dt>
@@ -427,6 +429,75 @@ function Resumo({ emPortugues, semPt, versos, tabela, linhas }: { emPortugues: n
   );
 }
 
+/** Fichas que as cartas do pedido criam: entram de brinde, sem contar no preço. */
+function Fichas() {
+  const { fichas, fichasTiradas, buscandoFichas, mudarFicha, escolherArteDaFicha, devolverFichas, itens } = useCart();
+  const [artesDe, setArtesDe] = useState<string | null>(null);
+  const aberta = fichas.find((f) => f.oracleId === artesDe) ?? null;
+  if (!itens.length || (!fichas.length && !fichasTiradas.length && !buscandoFichas)) return null;
+  return (
+    <section aria-label="Fichas das suas cartas" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="display text-3xl">
+          Fichas <span className="text-gold">grátis</span>
+        </h2>
+        {buscandoFichas && <span className="text-sm text-muted">Procurando as fichas das suas cartas…</span>}
+      </div>
+      <p className="text-sm text-muted">
+        As fichas que as suas cartas criam vão de brinde e não entram no preço. Tire as que não quiser ou troque a arte.
+      </p>
+      {fichas.length > 0 && (
+        <div className="grid grid-cols-3 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))]">
+          {fichas.map((f) => (
+            <article key={f.oracleId} className="flex min-w-0 flex-col gap-1.5 rounded-xl border border-line bg-surface p-2">
+              <button type="button" className="cursor-pointer" aria-label={`Trocar a arte da ficha ${f.print.printedName ?? f.print.name}`} onClick={() => setArtesDe(f.oracleId)}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={f.print.image} alt="" loading="lazy" className="aspect-[63/88] w-full rounded-lg bg-surface-2 object-cover" />
+              </button>
+              <div className="truncate text-[13px] font-semibold" title={f.print.printedName ?? f.print.name}>
+                {f.print.printedName ?? f.print.name}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button type="button" aria-label={`Menos uma ficha ${f.print.name}`} className="h-9 w-9 cursor-pointer rounded-lg border-[1.5px] border-edge font-bold" onClick={() => mudarFicha(f.oracleId, f.qty - 1)}>
+                  −
+                </button>
+                <span className="min-w-6 text-center font-bold" aria-label="Quantidade">
+                  {f.qty}
+                </span>
+                <button type="button" aria-label={`Mais uma ficha ${f.print.name}`} className="h-9 w-9 cursor-pointer rounded-lg border-[1.5px] border-edge font-bold" onClick={() => mudarFicha(f.oracleId, f.qty + 1)}>
+                  +
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-x-2 text-[12px]">
+                <button type="button" className="min-h-8 cursor-pointer underline" onClick={() => setArtesDe(f.oracleId)}>
+                  Trocar arte
+                </button>
+                <button type="button" className="min-h-8 cursor-pointer text-muted underline" onClick={() => mudarFicha(f.oracleId, 0)}>
+                  Tirar
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {fichasTiradas.length > 0 && (
+        <button type="button" className="min-h-9 cursor-pointer self-start text-sm text-muted underline hover:text-cream" onClick={devolverFichas}>
+          Trazer de volta {fichasTiradas.length === 1 ? "a ficha que você tirou" : `as ${fichasTiradas.length} fichas que você tirou`}
+        </button>
+      )}
+      {aberta && (
+        <EscolhaDeArte
+          oracleId={aberta.oracleId}
+          nome={aberta.print.name}
+          atualId={aberta.print.id}
+          onEscolher={(p) => escolherArteDaFicha(aberta.oracleId, p)}
+          onClose={() => setArtesDe(null)}
+        />
+      )}
+    </section>
+  );
+}
+
 export function Montador({ tabela }: { tabela: Tabela }) {
   const { itens, pronto, quantidade, acessorios, tudoEmPortugues, limpar, escolherArte } = useCart();
   /** Carta com a janela de artes aberta; as setas da janela passam pelas cartas na ordem da tela. */
@@ -490,6 +561,7 @@ export function Montador({ tabela }: { tabela: Tabela }) {
             ))}
           </div>
         </section>
+        <Fichas />
         <Acessorios tabela={tabela} linhas={linhas} />
         </div>
         <Resumo emPortugues={emPortugues} semPt={semPt} versos={versos} tabela={tabela} linhas={linhas} />

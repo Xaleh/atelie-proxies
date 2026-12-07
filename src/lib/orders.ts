@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { loja } from "@/config/loja";
 import { db, schema } from "./db";
-import type { Order, OrderAccessory, OrderItem, Payment, Status } from "./db/schema";
+import { TIPOS_DE_ITEM, type Order, type OrderAccessory, type OrderItem, type Payment, type Status } from "./db/schema";
 import { novoCodigoDePedido, novoToken } from "./ids";
 import { consultarPagamento } from "./mercadopago";
 import { LIMITES_DE_ACESSORIOS, linhasDe } from "./acessorios";
@@ -11,6 +11,9 @@ import { HOSTS_DE_IMAGEM } from "./scryfall";
 import { LIMITES } from "./valores";
 
 const { orders, orderItems, orderAccessories, payments } = schema;
+
+/** Fichas de brinde aceitas num pedido pequeno; nos maiores, até uma por carta. */
+const LIMITE_DE_FICHAS = 30;
 
 const texto = (max: number) => z.string().trim().max(max);
 
@@ -40,6 +43,8 @@ const itemSchema = z.object({
       }
     }, "imagem fora do Scryfall"),
   qty: z.number().int().min(1).max(loja.maxCopiasPorCarta),
+  /** "ficha": ficha que uma carta do pedido cria, de brinde (não entra no preço). */
+  tipo: z.enum(TIPOS_DE_ITEM).optional().default("carta"),
 }).refine((i) => !i.traduzida || i.lang === "pt", "item traduzido precisa estar em português");
 
 export const pedidoSchema = z
@@ -76,7 +81,7 @@ export type PedidoInput = z.infer<typeof pedidoSchema>;
 /** O pedido não pode ser fechado como veio: passou do limite de cartas ou o preço mudou. */
 export class PedidoRecusado extends Error {
   constructor(
-    public motivo: "limite" | "preco" | "acessorio",
+    public motivo: "limite" | "preco" | "acessorio" | "itens",
     mensagem: string,
   ) {
     super(mensagem);
@@ -90,9 +95,15 @@ export class PedidoRecusado extends Error {
  */
 export async function criarPedido(input: PedidoInput, tabela: Tabela): Promise<Order> {
   const { valores } = tabela;
-  const quantidade = input.itens.reduce((n, i) => n + i.qty, 0);
+  // fichas vão de brinde: não contam no preço nem no limite de cartas
+  const quantidade = input.itens.reduce((n, i) => n + (i.tipo === "ficha" ? 0 : i.qty), 0);
+  const fichas = input.itens.reduce((n, i) => n + (i.tipo === "ficha" ? i.qty : 0), 0);
+  if (quantidade === 0) throw new PedidoRecusado("itens", "O pedido está vazio");
   if (quantidade > valores.maxCartasPorPedido) {
     throw new PedidoRecusado("limite", `O limite é de ${valores.maxCartasPorPedido} cartas por pedido`);
+  }
+  if (fichas > Math.max(LIMITE_DE_FICHAS, quantidade)) {
+    throw new PedidoRecusado("limite", "Fichas demais para as cartas do pedido. Tire algumas e confirme de novo.");
   }
   // Acessório que saiu da loja enquanto a cliente montava o pedido não entra calado nem some calado.
   const linhas = linhasDe(input.acessorios, tabela.produtos);
@@ -142,6 +153,7 @@ export async function criarPedido(input: PedidoInput, tabela: Tabela): Promise<O
             translated: i.traduzida,
             image: i.image,
             quantity: i.qty,
+            kind: i.tipo,
           })),
         );
         if (linhas.length) {

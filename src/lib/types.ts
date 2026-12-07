@@ -17,6 +17,8 @@ export type CardPrint = {
   image: string;
   /** Moldura e textos da impressão; ausente em carrinhos antigos. */
   meta?: MetaDeImpressao;
+  /** O Scryfall só tem esta impressão em baixa resolução (imprime borrada). */
+  baixaResolucao?: boolean;
 };
 
 /** Resultado de busca: a carta em inglês e, se existir, a impressão em português. */
@@ -53,13 +55,23 @@ export type CartItem = {
   qty: number;
 };
 
+/** Ficha (token) que uma carta do pedido cria: vai de brinde, fora do preço. */
+export type FichaDoCarrinho = {
+  oracleId: string;
+  /** Impressão da ficha (a sugerida ou a que a cliente escolheu). */
+  print: CardPrint;
+  qty: number;
+};
+
 /**
  * Impressão que vai para o pedido. Sem arte escolhida, o texto em português
  * usa a impressão oficial em português quando ela existe.
  */
-export function impressaoEscolhida(item: Pick<CartItem, "en" | "pt" | "lang" | "arte">): CardPrint {
+export function impressaoEscolhida(item: Pick<CartItem, "en" | "pt" | "lang" | "arte">, podeTraduzir = true): CardPrint {
   if (item.arte === "pt" && item.pt) return item.pt;
   if (item.arte === "en") return item.en;
+  // impressão oficial em português só em baixa resolução: sai melhor traduzindo a arte em inglês
+  if (item.lang === "pt" && item.pt?.baixaResolucao && podeTraduzir) return item.en;
   return item.lang === "pt" && item.pt ? item.pt : item.en;
 }
 
@@ -72,6 +84,6 @@ export type ModoDoTexto = "en" | "oficial" | "traduzida" | "indisponivel";
  */
 export function modoDoTexto(item: Pick<CartItem, "en" | "pt" | "lang" | "arte">, podeTraduzir: boolean): ModoDoTexto {
   if (item.lang === "en") return "en";
-  if (impressaoEscolhida(item).lang === "pt") return "oficial";
+  if (impressaoEscolhida(item, podeTraduzir).lang === "pt") return "oficial";
   return podeTraduzir ? "traduzida" : "indisponivel";
 }

@@ -3,16 +3,30 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { loja } from "@/config/loja";
 import { LIMITES_DE_ACESSORIOS, type Escolha } from "./acessorios";
-import type { CardPrint, CartItem, CatalogEntry, Lang } from "./types";
+import { impressaoEscolhida, type CardPrint, type CartItem, type CatalogEntry, type FichaDoCarrinho, type Lang } from "./types";
 
 const CHAVE = "proxy-do-reis:carrinho:v1";
 const CHAVE_ACESSORIOS = "proxy-do-reis:acessorios:v1";
+const CHAVE_FICHAS = "proxy-do-reis:fichas:v1";
+/** Máximo de cópias de uma mesma ficha de brinde. */
+export const MAX_COPIAS_DA_FICHA = 10;
 
 type Carrinho = {
   itens: CartItem[];
   /** Falso até o carrinho salvo no navegador ser lido. */
   pronto: boolean;
+  /** Só as cartas cobradas: as fichas ficam de fora. */
   quantidade: number;
+  /** Fichas que as cartas do pedido criam, de brinde. */
+  fichas: FichaDoCarrinho[];
+  /** Fichas que a cliente tirou (pelo oracleId): não voltam sozinhas. */
+  fichasTiradas: string[];
+  /** Procurando as fichas das cartas no Scryfall. */
+  buscandoFichas: boolean;
+  /** Zero tira a ficha do pedido. */
+  mudarFicha: (oracleId: string, qty: number) => void;
+  escolherArteDaFicha: (oracleId: string, print: CardPrint) => void;
+  devolverFichas: () => void;
   /** Sleeves e deckbox escolhidos, pelo id do produto no catálogo. */
   acessorios: Escolha[];
   /** Define quantas unidades de um acessório vão no pedido; zero tira. */
@@ -54,6 +68,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [itens, setItens] = useState<CartItem[]>([]);
   const [acessorios, setAcessorios] = useState<Escolha[]>([]);
   const [pronto, setPronto] = useState(false);
+  const [fichas, setFichas] = useState<FichaDoCarrinho[]>([]);
+  const [fichasTiradas, setFichasTiradas] = useState<string[]>([]);
+  const [buscandoFichas, setBuscandoFichas] = useState(false);
 
   useEffect(() => {
     try {
@@ -70,6 +87,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         const validos = extras.filter((e): e is Escolha => Number.isInteger(e?.id) && Number.isInteger(e?.qty) && e.qty > 0);
         if (validos.length) setAcessorios(validos);
       }
+      const f = JSON.parse(window.localStorage.getItem(CHAVE_FICHAS) ?? "null") as { fichas?: FichaDoCarrinho[]; tiradas?: string[] } | null;
+      if (Array.isArray(f?.fichas)) setFichas(f.fichas.filter((x) => x?.oracleId && x.print?.id && Number.isInteger(x.qty)));
+      if (Array.isArray(f?.tiradas)) setFichasTiradas(f.tiradas.filter((x) => typeof x === "string"));
     } catch {
       // Carrinho ilegível ou armazenamento bloqueado: começa vazio.
     }
@@ -81,10 +101,53 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     try {
       window.localStorage.setItem(CHAVE, JSON.stringify(itens));
       window.localStorage.setItem(CHAVE_ACESSORIOS, JSON.stringify(acessorios));
+      window.localStorage.setItem(CHAVE_FICHAS, JSON.stringify({ fichas, tiradas: fichasTiradas }));
     } catch {
       // Sem armazenamento, o carrinho vale só enquanto a aba estiver aberta.
     }
-  }, [itens, acessorios, pronto]);
+  }, [itens, acessorios, fichas, fichasTiradas, pronto]);
+
+  // Fichas: sempre que as cartas (ou a arte e o idioma delas) mudam, pergunta ao
+  // site quais fichas elas criam. As novas entram com uma cópia; as que nenhuma
+  // carta cria mais saem; as que ficam mantêm a arte e a quantidade escolhidas.
+  const pedidoDeFichas = useMemo(() => {
+    const vistas = new Map<string, "en" | "pt">();
+    for (const i of itens) {
+      const id = impressaoEscolhida(i).id;
+      if (vistas.get(id) !== "pt") vistas.set(id, i.lang);
+    }
+    return JSON.stringify([...vistas].sort(([a], [b]) => a.localeCompare(b)).map(([id, lang]) => ({ id, lang })));
+  }, [itens]);
+  useEffect(() => {
+    if (!pronto) return;
+    const cartas = JSON.parse(pedidoDeFichas) as Array<{ id: string; lang: Lang }>;
+    if (!cartas.length) return; // sem cartas, nenhuma ficha aparece (ver `valor`)
+    let vivo = true;
+    const espera = setTimeout(async () => {
+      setBuscandoFichas(true);
+      try {
+        const res = await fetch("/api/cards/fichas", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cartas }),
+        });
+        const data = (await res.json()) as { fichas?: CardPrint[] };
+        if (!vivo || !res.ok || !Array.isArray(data.fichas)) return;
+        const achadas = data.fichas;
+        setFichas((atual) =>
+          achadas.map((p) => atual.find((f) => f.oracleId === p.oracleId) ?? { oracleId: p.oracleId, print: p, qty: 1 }),
+        );
+      } catch {
+        // Sem resposta: as fichas ficam como estavam; o ateliê confere na produção.
+      } finally {
+        if (vivo) setBuscandoFichas(false);
+      }
+    }, 700);
+    return () => {
+      vivo = false;
+      clearTimeout(espera);
+    };
+  }, [pedidoDeFichas, pronto]);
 
   const adicionar = useCallback<Carrinho["adicionar"]>((entradas, idioma, separar = false) => {
     setItens((atual) => {
@@ -117,10 +180,22 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const valor = useMemo<Carrinho>(() => {
     const quantidade = itens.reduce((n, i) => n + i.qty, 0);
+    const tiradas = new Set(fichasTiradas);
     return {
       itens,
       pronto,
       quantidade,
+      fichas: itens.length ? fichas.filter((f) => !tiradas.has(f.oracleId)) : [],
+      fichasTiradas: fichasTiradas.filter((id) => fichas.some((f) => f.oracleId === id)),
+      buscandoFichas,
+      mudarFicha: (oracleId, qty) => {
+        const n = Math.max(0, Math.min(MAX_COPIAS_DA_FICHA, Math.round(qty) || 0));
+        if (n === 0) setFichasTiradas((t) => (t.includes(oracleId) ? t : [...t, oracleId]));
+        else setFichas((atual) => atual.map((f) => (f.oracleId === oracleId ? { ...f, qty: n } : f)));
+      },
+      escolherArteDaFicha: (oracleId, print) =>
+        setFichas((atual) => atual.map((f) => (f.oracleId === oracleId ? { ...f, print } : f))),
+      devolverFichas: () => setFichasTiradas([]),
       acessorios,
       mudarAcessorio: (id, qty) => {
         const n = Math.max(0, Math.min(LIMITES_DE_ACESSORIOS.porProduto, Math.round(qty) || 0));
@@ -154,9 +229,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       limpar: () => {
         setItens([]);
         setAcessorios([]);
+        setFichas([]);
+        setFichasTiradas([]);
       },
     };
-  }, [itens, acessorios, pronto, adicionar, alterar]);
+  }, [itens, acessorios, pronto, adicionar, alterar, fichas, fichasTiradas, buscandoFichas]);
 
   return <Ctx.Provider value={valor}>{children}</Ctx.Provider>;
 }

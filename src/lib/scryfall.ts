@@ -44,6 +44,8 @@ type ScryfallCard = ScryfallFace & {
   border_color?: string;
   full_art?: boolean;
   frame_effects?: string[];
+  /** "lowres" quando o Scryfall só tem uma imagem de baixa qualidade desta impressão. */
+  image_status?: string;
   card_faces?: ScryfallFace[];
   /** Cartas ligadas a esta: fichas que ela cria, a outra metade de um combo etc. */
   all_parts?: Array<{ id: string; component?: string; name?: string }>;
@@ -92,6 +94,7 @@ function toPrint(card: ScryfallCard): CardPrint | null {
     collectorNumber: card.collector_number,
     image,
     meta: metaDaImpressao(card),
+    ...(card.image_status === "lowres" ? { baixaResolucao: true } : {}),
   };
 }
 
@@ -243,6 +246,15 @@ function falaDeFicha(c: ScryfallCard): boolean {
  * texto fala em ficha, vale a lista da versão em inglês (pelo oracle_id).
  */
 export async function fichasDasCartas(ids: string[], idiomas: Record<string, string> = {}): Promise<DetalheDeImpressao[]> {
+  return (await fichasEmBruto(ids, idiomas)).map(detalheDe).filter((d) => d.faces.length);
+}
+
+/** As mesmas fichas de `fichasDasCartas`, no formato das cartas da loja (para o montador). */
+export async function fichasParaLoja(ids: string[], idiomas: Record<string, string> = {}): Promise<CardPrint[]> {
+  return (await fichasEmBruto(ids, idiomas)).map(toPrint).filter((p): p is CardPrint => p !== null);
+}
+
+async function fichasEmBruto(ids: string[], idiomas: Record<string, string>): Promise<ScryfallCard[]> {
   const { cards } = await collectionBruta([...new Set(ids)].map((id) => ({ id })));
   const fichas = new Map<string, boolean>(); // id da ficha → pedida em português
   const semLista: ScryfallCard[] = [];
@@ -269,13 +281,12 @@ export async function fichasDasCartas(ids: string[], idiomas: Record<string, str
   }
   // uma ficha de cada tipo, mesmo que várias cartas criem a mesma
   const vistas = new Set<string>();
-  const out: DetalheDeImpressao[] = [];
+  const out: ScryfallCard[] = [];
   for (const f of emIngles) {
     const chave = f.oracle_id ?? f.id;
     if (vistas.has(chave)) continue;
     vistas.add(chave);
-    const d = detalheDe((fichas.get(f.id) && f.oracle_id && pt.get(f.oracle_id)) || f);
-    if (d.faces.length) out.push(d);
+    out.push((fichas.get(f.id) && f.oracle_id && pt.get(f.oracle_id)) || f);
   }
   return out;
 }

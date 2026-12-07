@@ -32,9 +32,18 @@ function conferir(p: PedidoDeConferencia) {
     .then((ok) => {
       resultados.set(p.printId, ok);
       pendentes.delete(p.printId);
-      versao++;
-      ouvintes.forEach((o) => o());
+      avisar();
     });
+}
+
+// Os resultados chegam um a um; a tela é avisada no máximo a cada 300 ms.
+let aviso: ReturnType<typeof setTimeout> | null = null;
+function avisar() {
+  aviso ??= setTimeout(() => {
+    aviso = null;
+    versao++;
+    ouvintes.forEach((o) => o());
+  }, 300);
 }
 
 /**

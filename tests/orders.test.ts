@@ -124,6 +124,23 @@ describe("pedido", () => {
     await expect(criarPedido(demais, tabelaCom(valores))).rejects.toMatchObject({ motivo: "limite" });
   });
 
+  it("leva as fichas de brinde sem cobrar e recusa pedido só de fichas", async () => {
+    const valores = { faixasDePreco: [{ aPartirDe: 1, centavos: 700 }], freteFixoCentavos: 1500, maxCartasPorPedido: 10 };
+    const ficha = { ...item(2), printId: "33333333-3333-4333-8333-333333333333", oracleId: "44444444-4444-4444-8444-444444444444", name: "Treasure", tipo: "ficha" as const };
+    // 3 cartas cobradas; as 2 fichas não mudam o total nem contam no limite de 10
+    const order = await criarPedido(pedidoSchema.parse({ ...base, itens: [item(3), ficha], totalEsperado: 3 * 700 + 1500 }), tabelaCom(valores));
+    expect(order.quantity).toBe(3);
+    expect(order.totalCents).toBe(3600);
+    const gravado = await pedidoPorCodigo(order.code);
+    expect(gravado?.items.map((i) => [i.name, i.quantity, i.kind])).toEqual([
+      ["Sol Ring", 3, "carta"],
+      ["Treasure", 2, "ficha"],
+    ]);
+    await expect(criarPedido(pedidoSchema.parse({ ...base, itens: [ficha] }), tabelaCom(valores))).rejects.toMatchObject({ motivo: "itens" });
+    const fichasDemais = { ...ficha, qty: 31 };
+    await expect(criarPedido(pedidoSchema.parse({ ...base, itens: [item(1), fichasDemais] }), tabelaCom(valores))).rejects.toMatchObject({ motivo: "limite" });
+  });
+
   it("leva acessórios, aplica o combo e guarda nome e preço no pedido", async () => {
     await salvarAcessorios({
       produtos: [

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { EscolhaDeArte } from "@/components/EscolhaDeArte";
 import { gerarDxf } from "@/lib/print/dxf";
 import {
@@ -387,6 +387,151 @@ function ImagensProprias({ onAdd }: { onAdd: (imagens: { id: string; nome: strin
   );
 }
 
+/** O que cada carta da lista pede à página (sempre o mesmo objeto, para a carta não ser redesenhada à toa). */
+type AcoesDaCarta = {
+  arrastar: (i: number | null) => void;
+  soltar: (i: number) => void;
+  trocarArte: (sl: Slot) => void;
+  idioma: (sl: Slot, lang: "en" | "pt") => void;
+  mover: (i: number, sentido: -1 | 1) => void;
+  duplicar: (i: number) => void;
+  tirar: (i: number) => void;
+  /** A carta apareceu na tela (ou está perto): só então a prévia traduzida é desenhada. */
+  visivel: (uid: string) => void;
+};
+
+/** Uma carta na lista "Montar folhas". Só é redesenhada quando ela mesma muda. */
+const CartaDoLote = memo(function CartaDoLote({
+  sl,
+  i,
+  imagem,
+  rotulo,
+  podeTrocar,
+  primeira,
+  ultima,
+  mudandoIdioma,
+  acoes,
+}: {
+  sl: Slot;
+  i: number;
+  imagem: string;
+  rotulo: string;
+  podeTrocar: boolean;
+  primeira: boolean;
+  ultima: boolean;
+  mudandoIdioma: boolean;
+  acoes: AcoesDaCarta;
+}) {
+  const propria = ehImagemPropria(sl);
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return acoes.visivel(sl.uid);
+    const obs = new IntersectionObserver(
+      (entradas) => {
+        if (entradas.some((e) => e.isIntersecting)) {
+          acoes.visivel(sl.uid);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: "600px 0px" },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [sl.uid, acoes]);
+  // português: impressão oficial em português ou texto traduzido sobre a arte em inglês
+  const emPt = sl.lang === "pt" || sl.traduzida;
+  const img = (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={imagem} alt={sl.nome} loading="lazy" decoding="async" draggable={false} data-lupa className="aspect-[63/88] w-full rounded-lg bg-ink object-cover" />
+  );
+  return (
+    <li
+      ref={ref}
+      draggable
+      title={`${sl.nome} · ${sl.origem}`}
+      className="flex cursor-grab flex-col gap-1"
+      onDragStart={(e) => {
+        acoes.arrastar(i);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={() => acoes.arrastar(null)}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        acoes.soltar(i);
+      }}
+    >
+      {podeTrocar ? (
+        // div em vez de button: no Firefox, um button não deixa arrastar a carta
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label={`Trocar a arte de ${sl.nome}`}
+          className="cursor-pointer rounded-lg ring-gold hover:ring-2"
+          onClick={() => acoes.trocarArte(sl)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            acoes.trocarArte(sl);
+          }}
+        >
+          {img}
+        </div>
+      ) : (
+        img
+      )}
+      <span className="truncate text-xs text-muted">{rotulo}</span>
+      {!propria && (
+        <div className="grid grid-cols-3 gap-1" role="group" aria-label={`Idioma de ${sl.nome}`}>
+          {(["en", "pt"] as const).map((lang) => {
+            const ativo = lang === "pt" ? emPt : !emPt;
+            return (
+              <button
+                key={lang}
+                type="button"
+                aria-pressed={ativo}
+                aria-label={lang === "pt" ? `${sl.nome} em português` : `${sl.nome} em inglês`}
+                title={lang === "pt" ? "Português: a impressão oficial, ou o texto traduzido sobre esta arte" : "Inglês: se a carta estiver numa impressão em português, volta para a arte em inglês"}
+                disabled={mudandoIdioma}
+                className={`min-h-11 cursor-pointer rounded-md border text-xs font-bold disabled:opacity-50 ${ativo ? "border-gold bg-gold text-ink" : "border-edge"}`}
+                onClick={() => !ativo && acoes.idioma(sl, lang)}
+              >
+                {lang.toUpperCase()}
+              </button>
+            );
+          })}
+          {sl.lang === "en" || sl.traduzida ? (
+            <Link
+              href={`/admin/moldes/${sl.printId}?face=${sl.face}`}
+              target="_blank"
+              className="flex min-h-11 items-center justify-center rounded-md border border-edge text-xs font-bold hover:border-cream"
+            >
+              Molde
+            </Link>
+          ) : (
+            <span />
+          )}
+        </div>
+      )}
+      <div className="grid grid-cols-4 gap-1">
+        <button type="button" aria-label={`Mover ${sl.nome} para trás`} className="min-h-11 cursor-pointer rounded-md border border-edge text-sm disabled:opacity-40" disabled={primeira} onClick={() => acoes.mover(i, -1)}>
+          ◀
+        </button>
+        <button type="button" aria-label={`Mais uma cópia de ${sl.nome}`} className="min-h-11 cursor-pointer rounded-md border border-edge text-xs font-bold" onClick={() => acoes.duplicar(i)}>
+          +1
+        </button>
+        <button type="button" aria-label={`Tirar ${sl.nome}`} className="min-h-11 cursor-pointer rounded-md border border-edge text-sm" onClick={() => acoes.tirar(i)}>
+          ✕
+        </button>
+        <button type="button" aria-label={`Mover ${sl.nome} para frente`} className="min-h-11 cursor-pointer rounded-md border border-edge text-sm disabled:opacity-40" disabled={ultima} onClick={() => acoes.mover(i, 1)}>
+          ▶
+        </button>
+      </div>
+    </li>
+  );
+});
+
 export function Producao({ pedidos }: { pedidos: PedidoDoLote[] }) {
   const chave = useMemo(() => chaveDoLote(pedidos), [pedidos]);
   const [ajustes, setAjustes] = useState<Ajustes>(AJUSTES_PADRAO);
@@ -470,7 +615,6 @@ export function Producao({ pedidos }: { pedidos: PedidoDoLote[] }) {
 
   // Tradução das cartas com arte em inglês: as marcadas para sair em português
   // e as que podem ser marcadas.
-  const emIngles = (sl: Slot) => sl.lang === "en" || sl.traduzida;
   const facesParaTraduzir = useMemo(() => {
     const vistas = new Map<string, { oracleId: string; nome: string; set: string; num: string; printId: string; face: number }>();
     for (const sl of slots ?? []) {
@@ -499,64 +643,100 @@ export function Producao({ pedidos }: { pedidos: PedidoDoLote[] }) {
     if (sl.traduzida && sl.face === 0 && meta && t.moldeQueVale(sl.printId, 0, meta) === "auto") aConferir.push({ printId: sl.printId, url: sl.thumb, meta });
   }
   const conferida = useDiagramacao(aConferir);
-  const arteEspecial = (sl: Slot) =>
-    t.moldeQueVale(sl.printId, sl.face, detalhes.get(sl.printId)?.meta) === "auto" && conferida(sl.printId) === false;
+  // Tudo o que a tela precisa de cada carta, calculado uma vez por mudança (e não
+  // várias vezes por carta a cada desenho da página).
+  const porCarta = useMemo(() => {
+    const out = new Map<string, { info: TraducaoDoSlot | null; especial: boolean; situacao: string | null }>();
+    for (const sl of slots ?? []) {
+      const meta = detalhes.get(sl.printId)?.meta;
+      if (!sl.traduzida) {
+        out.set(sl.uid, { info: null, especial: false, situacao: null });
+        continue;
+      }
+      const molde = t.moldeQueVale(sl.printId, sl.face, meta);
+      const especial = molde === "auto" && conferida(sl.printId) === false;
+      const tr = t.textoDaFace(meta, sl.face, sl.nomeEn, sl.set, sl.num);
+      const info = meta && tr && molde && !especial ? { meta, face: sl.face, tr, molde } : null;
+      const situacao = t.buscando(meta, sl.face, sl.nomeEn)
+        ? "PT · verificando"
+        : !tr
+          ? "PT · sem tradução"
+          : !molde
+            ? "PT · sem molde"
+            : especial
+              ? "PT · arte especial"
+              : "PT traduzida";
+      out.set(sl.uid, { info, especial, situacao });
+    }
+    return out;
+  }, [slots, detalhes, t, conferida]);
+  const traducaoDe = (sl: Slot): TraducaoDoSlot | null => porCarta.get(sl.uid)?.info ?? null;
+  const situacaoPT = (sl: Slot): string | null => porCarta.get(sl.uid)?.situacao ?? null;
+  const { semTraducao, ficamEmIngles, simbolosDiferentes } = useMemo(() => {
+    let sem = 0;
+    const ingles = new Set<string>();
+    const simbolos = new Set<string>();
+    const conferidos = new Set<string>();
+    for (const sl of slots ?? []) {
+      if (!sl.traduzida) continue;
+      const c = porCarta.get(sl.uid);
+      if (!c?.info) sem++;
+      // cartas pedidas em português cuja arte tem diagramação especial: saem em inglês
+      if (c?.especial) ingles.add(sl.nome);
+      // tradução com quantidade de símbolos ({T}, custos…) diferente do original: o site não sabe qual falta
+      const info = c?.info;
+      if (!info) continue;
+      const k = `${sl.printId}#${sl.face}`;
+      if (conferidos.has(k)) continue;
+      conferidos.add(k);
+      const partes = ehAventura(info.meta) ? info.meta.faces : [info.meta.faces[info.face] ?? info.meta.faces[0]];
+      const textos = [info.tr.texto, info.tr.aventura?.texto ?? ""];
+      if (partes.some((f, n) => n < 2 && !conferirSimbolos(textos[n], f.texto).ok)) simbolos.add(sl.nomeEn);
+    }
+    return { semTraducao: sem, ficamEmIngles: [...ingles], simbolosDiferentes: [...simbolos] };
+  }, [slots, porCarta]);
 
-  const traducaoDe = (sl: Slot): TraducaoDoSlot | null => {
-    if (!sl.traduzida) return null;
-    const meta = detalhes.get(sl.printId)?.meta;
-    const tr = t.textoDaFace(meta, sl.face, sl.nomeEn, sl.set, sl.num);
-    const molde = t.moldeQueVale(sl.printId, sl.face, meta);
-    return meta && tr && molde && !arteEspecial(sl) ? { meta, face: sl.face, tr, molde } : null;
-  };
-  const situacaoPT = (sl: Slot): string | null => {
-    if (!sl.traduzida) return null;
-    const meta = detalhes.get(sl.printId)?.meta;
-    if (t.buscando(meta, sl.face, sl.nomeEn)) return "PT · verificando";
-    if (!t.textoDaFace(meta, sl.face, sl.nomeEn, sl.set, sl.num)) return "PT · sem tradução";
-    if (!t.moldeQueVale(sl.printId, sl.face, detalhes.get(sl.printId)?.meta)) return "PT · sem molde";
-    if (arteEspecial(sl)) return "PT · arte especial";
-    return "PT traduzida";
-  };
-  const semTraducao = lista.filter((sl) => sl.traduzida && !traducaoDe(sl)).length;
-  // cartas pedidas em português cuja arte tem diagramação especial: saem em inglês
-  const ficamEmIngles = [...new Set(lista.filter((sl) => sl.traduzida && arteEspecial(sl)).map((sl) => sl.nome))];
-  // Tradução com quantidade de símbolos ({T}, custos…) diferente do original: o site não sabe qual falta.
-  const simbolosDiferentes = [
-    ...new Set(
-      lista
-        .filter((sl) => {
-          const info = traducaoDe(sl);
-          if (!info) return false;
-          const partes = ehAventura(info.meta) ? info.meta.faces : [info.meta.faces[info.face] ?? info.meta.faces[0]];
-          const textos = [info.tr.texto, info.tr.aventura?.texto ?? ""];
-          return partes.some((f, i) => i < 2 && !conferirSimbolos(textos[i], f.texto).ok);
-        })
-        .map((sl) => sl.nomeEn),
-    ),
-  ];
-
+  // Prévias com o texto em português: ficam prontas uma a uma, mas entram na tela
+  // em lotes, para a página não ser redesenhada a cada carta.
   const [previas, setPrevias] = useState<Record<string, string>>({});
+  // cartas que já apareceram na tela: as outras esperam para ter a prévia desenhada
+  const [vistas, setVistas] = useState<Set<string>>(new Set());
+  const vistasPendentes = useRef(new Set<string>());
+  const esperaDasVistas = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chaveDaPrevia = (sl: Slot, info: TraducaoDoSlot) => JSON.stringify([sl.thumb, info.face, info.tr, info.molde]);
-  const pedidasDePrevia = lista
-    .map((sl) => {
-      const info = traducaoDe(sl);
-      return info ? { sl, info, chave: chaveDaPrevia(sl, info) } : null;
-    })
-    .filter((x): x is { sl: Slot; info: TraducaoDoSlot; chave: string } => x !== null);
-  const chavesDePrevia = [...new Set(pedidasDePrevia.map((p) => p.chave))].join("\n");
+  const pedidasDePrevia = useMemo(() => {
+    const out = new Map<string, { sl: Slot; info: TraducaoDoSlot }>();
+    const doInicio = folhaAtual * POR_FOLHA, doFim = doInicio + POR_FOLHA;
+    (slots ?? []).forEach((sl, i) => {
+      const info = porCarta.get(sl.uid)?.info;
+      // a folha da prévia grande e as cartas que já apareceram na lista
+      if (info && (vistas.has(sl.uid) || (i >= doInicio && i < doFim))) out.set(chaveDaPrevia(sl, info), { sl, info });
+    });
+    return out;
+  }, [slots, porCarta, vistas, folhaAtual]);
+  const chavesDePrevia = [...pedidasDePrevia.keys()].sort().join("\n");
   useEffect(() => {
     let vivo = true;
-    const feitas = new Set<string>();
-    for (const { sl, info, chave } of pedidasDePrevia) {
-      if (feitas.has(chave)) continue;
-      feitas.add(chave);
+    let prontas: Record<string, string> = {};
+    let agendado: ReturnType<typeof setTimeout> | null = null;
+    const descarregar = () => {
+      agendado = null;
+      const lote = prontas;
+      prontas = {};
+      if (vivo) setPrevias((atual) => ({ ...atual, ...lote }));
+    };
+    for (const [chave, { sl, info }] of pedidasDePrevia) {
+      if (previas[chave]) continue;
       previaTraduzida(sl.thumb, info.meta, info.face, info.tr, info.molde)
-        .then((src) => vivo && setPrevias((atual) => (atual[chave] ? atual : { ...atual, [chave]: src })))
+        .then((src) => {
+          prontas[chave] = src;
+          agendado ??= setTimeout(descarregar, 400);
+        })
         .catch(() => undefined);
     }
     return () => {
       vivo = false;
+      if (agendado) clearTimeout(agendado);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `chavesDePrevia` resume as prévias pedidas
   }, [chavesDePrevia]);
@@ -686,9 +866,8 @@ export function Producao({ pedidos }: { pedidos: PedidoDoLote[] }) {
     },
   };
 
-  async function escolherArte(print: CardPrint) {
-    if (!trocando) return;
-    const { grupo, todas } = trocando;
+  /** Detalhes (todas as faces) de uma arte; busca o verso das cartas de duas faces. */
+  async function detalheDaArte(print: CardPrint): Promise<DetalheDeImpressao | null> {
     let nova = detalhes.get(print.id);
     if (!nova?.faces.length) {
       if (facesFisicas(print.meta) < 2) nova = detalheDaFrente(print);
@@ -699,18 +878,103 @@ export function Producao({ pedidos }: { pedidos: PedidoDoLote[] }) {
           if (!nova?.faces.length) throw new Error();
         } catch {
           setAviso(`Não consegui buscar o verso de ${print.name} nesta arte. A carta ficou com a arte anterior; tente trocar de novo.`);
-          return;
+          return null;
         }
       }
       const detalhe = nova;
       setDetalhes((atual) => new Map(atual).set(detalhe.id, detalhe));
     }
-    const detalhe = nova;
+    return nova;
+  }
+
+  async function escolherArte(print: CardPrint) {
+    if (!trocando) return;
+    const { grupo, todas } = trocando;
+    const detalhe = await detalheDaArte(print);
+    if (!detalhe) return;
     setSlots((atual) => {
       if (!atual) return atual;
       const i = atual.findIndex((sl) => sl.grupo === grupo);
       return i < 0 ? atual : trocarArte(atual, i, detalhe, todas);
     });
+  }
+
+  // Ações das cartas da lista: um objeto fixo que chama sempre a versão atual das funções.
+  const [mudandoIdioma, setMudandoIdioma] = useState<number | null>(null);
+  const atuais = useRef<Omit<AcoesDaCarta, "visivel"> | null>(null);
+  useEffect(() => {
+    atuais.current = {
+      arrastar: (i) => (arrastando.current = i),
+      soltar: (i) => {
+        const de = arrastando.current;
+        if (de != null) setSlots((atual) => (atual ? moverSlot(atual, de, i) : atual));
+      },
+      trocarArte: (sl) => abrirTroca(sl),
+      idioma: (sl, lang) => void mudarIdiomaDaCarta(sl, lang),
+      mover: (i, sentido) => setSlots((atual) => (atual ? moverUmaPosicao(atual, i, sentido) : atual)),
+      duplicar: (i) => setSlots((atual) => (atual ? duplicarGrupo(atual, i) : atual)),
+      tirar: (i) => setSlots((atual) => (atual ? tirarGrupo(atual, i) : atual)),
+    };
+  });
+  const [acoes] = useState<AcoesDaCarta>(() => ({
+    arrastar: (i) => atuais.current?.arrastar(i),
+    soltar: (i) => atuais.current?.soltar(i),
+    trocarArte: (sl) => atuais.current?.trocarArte(sl),
+    idioma: (sl, lang) => atuais.current?.idioma(sl, lang),
+    mover: (i, sentido) => atuais.current?.mover(i, sentido),
+    duplicar: (i) => atuais.current?.duplicar(i),
+    tirar: (i) => atuais.current?.tirar(i),
+    visivel: (uid) => {
+      if (vistasPendentes.current.has(uid)) return;
+      vistasPendentes.current.add(uid);
+      // várias cartas aparecem juntas ao rolar: entram na tela de uma vez
+      esperaDasVistas.current ??= setTimeout(() => {
+        esperaDasVistas.current = null;
+        setVistas(new Set(vistasPendentes.current));
+      }, 150);
+    },
+  }));
+
+  /**
+   * Muda o idioma de uma cópia. Português numa arte em inglês liga o texto
+   * traduzido; inglês desliga. Carta numa impressão oficial em português que
+   * passa para o inglês vai para a arte em inglês da mesma coleção (ou a mais
+   * recente, se a coleção não tiver em inglês).
+   */
+  async function mudarIdiomaDaCarta(sl: Slot, lang: "en" | "pt") {
+    const doGrupo = (fn: (o: Slot) => Slot) =>
+      setSlots((atual) => (atual ? atual.map((o) => (o.grupo === sl.grupo ? fn(o) : o)) : atual));
+    if (lang === "pt") {
+      if (sl.lang === "en") doGrupo((o) => ({ ...o, traduzida: true, lang: "pt" }));
+      return;
+    }
+    if (sl.traduzida || sl.lang === "en") {
+      doGrupo((o) => ({ ...o, traduzida: false, lang: "en" }));
+      return;
+    }
+    const oracle = oracleDe(sl);
+    if (!oracle) return;
+    setMudandoIdioma(sl.grupo);
+    try {
+      const res = await fetch(`/api/cards/prints?oracleId=${oracle}`);
+      const data = (await res.json()) as { prints?: CardPrint[]; error?: string };
+      if (!res.ok) throw new Error(data.error);
+      const emIngles = (data.prints ?? []).filter((p) => p.lang === "en");
+      const print = emIngles.find((p) => p.set === sl.set && p.collectorNumber === sl.num) ?? emIngles.find((p) => p.set === sl.set) ?? emIngles[0];
+      if (!print) throw new Error();
+      const detalhe = await detalheDaArte(print);
+      if (!detalhe) return;
+      setSlots((atual) => {
+        if (!atual) return atual;
+        const i = atual.findIndex((o) => o.grupo === sl.grupo);
+        if (i < 0) return atual;
+        return trocarArte(atual, i, detalhe).map((o) => (o.grupo === sl.grupo ? { ...o, traduzida: false, lang: "en" } : o));
+      });
+    } catch {
+      setAviso(`Não consegui buscar a arte em inglês de ${sl.nome}. Tente de novo, ou troque a arte clicando na carta.`);
+    } finally {
+      setMudandoIdioma(null);
+    }
   }
 
   async function baixarPdf() {
@@ -865,89 +1129,20 @@ export function Producao({ pedidos }: { pedidos: PedidoDoLote[] }) {
                         </li>
                       );
                     }
+                    const [ini, fim] = grupoDe(lista, i);
                     return (
-                      <li
+                      <CartaDoLote
                         key={sl.uid}
-                        draggable
-                        title={`${sl.nome} · ${sl.origem}`}
-                        className="flex cursor-grab flex-col gap-1"
-                        onDragStart={(e) => {
-                          arrastando.current = i;
-                          e.dataTransfer.effectAllowed = "move";
-                        }}
-                        onDragEnd={() => (arrastando.current = null)}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          if (arrastando.current != null) setSlots(moverSlot(lista, arrastando.current, i));
-                        }}
-                      >
-                        {oracleDe(sl) ? (
-                          // div em vez de button: no Firefox, um button não deixa arrastar a carta
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            aria-label={`Trocar a arte de ${sl.nome}`}
-                            className="cursor-pointer rounded-lg ring-gold hover:ring-2"
-                            onClick={() => abrirTroca(sl)}
-                            onKeyDown={(e) => {
-                              if (e.key !== "Enter" && e.key !== " ") return;
-                              e.preventDefault();
-                              abrirTroca(sl);
-                            }}
-                          >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={imagemDe(sl)} alt={sl.nome} loading="lazy" draggable={false} data-lupa className="aspect-[63/88] w-full rounded-lg bg-ink object-cover" />
-                          </div>
-                        ) : (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={imagemDe(sl)} alt={sl.nome} loading="lazy" draggable={false} data-lupa className="aspect-[63/88] w-full rounded-lg bg-ink object-cover" />
-                        )}
-                        <span className="truncate text-xs text-muted">
-                          {[sl.face > 0 ? "verso" : "", ehImagemPropria(sl) ? "" : (situacaoPT(sl) ?? sl.lang.toUpperCase()), sl.origem].filter(Boolean).join(" · ")}
-                        </span>
-                        {emIngles(sl) && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <button
-                              type="button"
-                              aria-pressed={sl.traduzida}
-                              aria-label={`Texto em português em ${sl.nome}`}
-                              className={`min-h-11 cursor-pointer rounded-md border text-xs font-bold ${sl.traduzida ? "border-gold bg-gold text-ink" : "border-edge"}`}
-                              onClick={() =>
-                                setSlots(lista.map((o) => (o.grupo === sl.grupo ? { ...o, traduzida: !sl.traduzida, lang: sl.traduzida ? "en" : "pt" } : o)))
-                              }
-                            >
-                              PT
-                            </button>
-                            <Link
-                              href={`/admin/moldes/${sl.printId}?face=${sl.face}`}
-                              target="_blank"
-                              className="flex min-h-11 items-center justify-center rounded-md border border-edge text-xs font-bold hover:border-cream"
-                            >
-                              Molde
-                            </Link>
-                          </div>
-                        )}
-                        <div className="grid grid-cols-4 gap-1">
-                          <button type="button" aria-label={`Mover ${sl.nome} para trás`} className="min-h-11 cursor-pointer rounded-md border border-edge text-sm disabled:opacity-40" disabled={grupoDe(lista, i)[0] === 0} onClick={() => setSlots(moverUmaPosicao(lista, i, -1))}>
-                            ◀
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Mais uma cópia de ${sl.nome}`}
-                            className="min-h-11 cursor-pointer rounded-md border border-edge text-xs font-bold"
-                            onClick={() => setSlots(duplicarGrupo(lista, i))}
-                          >
-                            +1
-                          </button>
-                          <button type="button" aria-label={`Tirar ${sl.nome}`} className="min-h-11 cursor-pointer rounded-md border border-edge text-sm" onClick={() => setSlots(tirarGrupo(lista, i))}>
-                            ✕
-                          </button>
-                          <button type="button" aria-label={`Mover ${sl.nome} para frente`} className="min-h-11 cursor-pointer rounded-md border border-edge text-sm disabled:opacity-40" disabled={grupoDe(lista, i)[1] === lista.length - 1} onClick={() => setSlots(moverUmaPosicao(lista, i, 1))}>
-                            ▶
-                          </button>
-                        </div>
-                      </li>
+                        sl={sl}
+                        i={i}
+                        imagem={imagemDe(sl)}
+                        rotulo={[sl.face > 0 ? "verso" : "", ehImagemPropria(sl) ? "" : (situacaoPT(sl) ?? sl.lang.toUpperCase()), sl.origem].filter(Boolean).join(" · ")}
+                        podeTrocar={Boolean(oracleDe(sl))}
+                        primeira={ini === 0}
+                        ultima={fim === lista.length - 1}
+                        mudandoIdioma={mudandoIdioma === sl.grupo}
+                        acoes={acoes}
+                      />
                     );
                   })}
                 </ol>

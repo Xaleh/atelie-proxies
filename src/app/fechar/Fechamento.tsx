@@ -24,7 +24,7 @@ function Erro({ id, texto }: { id: string; texto?: string }) {
 
 export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
   const router = useRouter();
-  const { itens, pronto, quantidade, acessorios, limpar } = useCart();
+  const { itens, pronto, quantidade, acessorios, fichas, limpar } = useCart();
   const { situacao, emPortugues } = useSituacoes(itens);
   const verificando = itens.some((i) => i.lang === "pt" && situacao(i).carregando);
   const [entrega, setEntrega] = useState<Entrega>("envio");
@@ -71,8 +71,24 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
               traduzida,
               image: p.image,
               qty: item.qty,
+              tipo: "carta" as "carta" | "ficha",
             };
-          })),
+          })).concat(
+            // fichas de brinde: vão no pedido, mas o site não cobra por elas
+            fichas.map((f) => ({
+              printId: f.print.id,
+              oracleId: f.oracleId,
+              name: f.print.name,
+              printedName: f.print.printedName,
+              set: f.print.set,
+              collectorNumber: f.print.collectorNumber,
+              lang: f.print.lang === "pt" ? "pt" : "en",
+              traduzida: false,
+              image: f.print.image,
+              qty: f.qty,
+              tipo: "ficha" as "carta" | "ficha",
+            })),
+          ),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string; erros?: Erros; tabela?: Tabela };
@@ -190,6 +206,12 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
             <dt>Em português</dt>
             <dd className="font-bold">{emPortugues}</dd>
           </div>
+          {fichas.length > 0 && (
+            <div className="flex justify-between gap-3">
+              <dt>{fichas.reduce((n, f) => n + f.qty, 0)} fichas de brinde</dt>
+              <dd className="font-bold">Grátis</dd>
+            </div>
+          )}
           <LinhasDeAcessorios linhas={linhas} totais={totais} />
           <div className="flex justify-between gap-3">
             <dt>Frete</dt>
