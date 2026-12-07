@@ -1397,22 +1397,23 @@ function trocaIdiomaRodape(g: Ctx, W: number, H: number, codigo: string) {
   }
 }
 
-const cacheDeImagens = new Map<string, Promise<ImageBitmap>>();
+// Guarda o arquivo da imagem (comprimido), não a imagem aberta: aberta, cada carta
+// ocupa cerca de 1,3 MB, e um lote de centenas de cartas travava o navegador.
+const cacheDeImagens = new Map<string, Promise<Blob>>();
 
 /** Baixa uma imagem do Scryfall uma vez só por endereço. */
-export function imagemDaCarta(url: string): Promise<ImageBitmap> {
+/** Imagem da carta aberta para desenhar. Quem pede fecha (`close()`) depois de usar. */
+export async function imagemDaCarta(url: string): Promise<ImageBitmap> {
   let p = cacheDeImagens.get(url);
   if (!p) {
-    p = fetch(url, { mode: "cors" })
-      .then((r) => {
-        if (!r.ok) throw new Error(`Não consegui baixar a imagem da carta (${r.status}).`);
-        return r.blob();
-      })
-      .then((b) => createImageBitmap(b));
+    p = fetch(url, { mode: "cors" }).then((r) => {
+      if (!r.ok) throw new Error(`Não consegui baixar a imagem da carta (${r.status}).`);
+      return r.blob();
+    });
     p.catch(() => cacheDeImagens.delete(url));
     cacheDeImagens.set(url, p);
   }
-  return p;
+  return createImageBitmap(await p);
 }
 
 const cacheDeConferencias = new Map<string, Promise<boolean>>();
@@ -1425,7 +1426,8 @@ const cacheDeConferencias = new Map<string, Promise<boolean>>();
 export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise<boolean> {
   let p = cacheDeConferencias.get(url);
   if (!p) {
-    p = (async () => {
+    // na mesma fila das prévias: uma carta por vez, sem congelar a página
+    p = vez(async () => {
       let bmp: ImageBitmap;
       try {
         bmp = await imagemDaCarta(url);
@@ -1438,6 +1440,7 @@ export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise
       c.height = bmp.height;
       const g = c.getContext("2d", { willReadFrequently: true })!;
       g.drawImage(bmp, 0, 0);
+      bmp.close();
       try {
         return acharDiagramacao(g, c.width, c.height, meta, meta.faces[0]) !== null;
       } catch {
@@ -1445,7 +1448,7 @@ export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise
       } finally {
         c.width = c.height = 0;
       }
-    })();
+    });
     cacheDeConferencias.set(url, p);
   }
   return p;
@@ -1454,19 +1457,26 @@ export function conferirDiagramacao(url: string, meta: MetaDeImpressao): Promise
 const cacheDePrevias = new Map<string, Promise<string>>();
 let rodando = 0;
 const fila: Array<() => void> = [];
+/** Prévias das cartas na tela passam na frente das conferências do lote inteiro. */
+const filaDaFrente: Array<() => void> = [];
 
-async function vez<T>(fn: () => Promise<T>): Promise<T> {
-  if (rodando >= 2) await new Promise<void>((r) => fila.push(r));
+async function vez<T>(fn: () => Promise<T>, naFrente = false): Promise<T> {
+  if (rodando >= 2) await new Promise<void>((r) => (naFrente ? filaDaFrente : fila).push(r));
   rodando++;
+  // deixa o navegador respirar entre uma carta e outra (o desenho trava a página enquanto roda)
+  await new Promise<void>((ok) => setTimeout(ok, 0));
   try {
     return await fn();
   } finally {
     rodando--;
-    fila.shift()?.();
+    (filaDaFrente.shift() ?? fila.shift())?.();
   }
 }
 
-/** Prévia em JPEG (data URL) da carta traduzida, guardada por combinação. */
+/**
+ * Prévia em JPEG da carta traduzida, guardada por combinação. Devolve um
+ * endereço blob: (bem mais leve que um data URL quando há centenas de cartas).
+ */
 export function previaTraduzida(
   url: string,
   meta: MetaDeImpressao,
@@ -1478,11 +1488,18 @@ export function previaTraduzida(
   let p = cacheDePrevias.get(chave);
   if (!p) {
     p = vez(async () => {
-      const c = await renderizarTraducao(await imagemDaCarta(url), meta, face, tr, molde);
-      const dado = c.toDataURL("image/jpeg", 0.88);
+      const bmp = await imagemDaCarta(url);
+      let c: HTMLCanvasElement;
+      try {
+        c = await renderizarTraducao(bmp, meta, face, tr, molde);
+      } finally {
+        bmp.close();
+      }
+      const blob = await new Promise<Blob | null>((ok) => c.toBlob(ok, "image/jpeg", 0.88));
+      const dado = blob ? URL.createObjectURL(blob) : c.toDataURL("image/jpeg", 0.88);
       c.width = c.height = 0;
       return dado;
-    });
+    }, true);
     p.catch(() => cacheDePrevias.delete(chave));
     cacheDePrevias.set(chave, p);
   }
