@@ -8,6 +8,7 @@ import { consultarPagamento } from "./mercadopago";
 import { LIMITES_DE_ACESSORIOS, linhasDe } from "./acessorios";
 import { calcularPedido, type Tabela } from "./pricing";
 import { HOSTS_DE_IMAGEM } from "./scryfall";
+import { LIMITES } from "./valores";
 
 const { orders, orderItems, orderAccessories, payments } = schema;
 
@@ -53,7 +54,8 @@ export const pedidoSchema = z
     totalEsperado: z.number().int().min(0).optional(),
     /** Campo-isca: gente não preenche, robô costuma preencher. */
     site: z.string().max(0).optional().default(""),
-    itens: z.array(itemSchema).min(1, "O pedido está vazio").max(300),
+    // cada linha tem ao menos uma carta, e o total de cartas é conferido em criarPedido
+    itens: z.array(itemSchema).min(1, "O pedido está vazio").max(LIMITES.cartasPorPedido),
     /** Sleeves e deckbox escolhidos: o produto do catálogo e quantas unidades. */
     acessorios: z
       .array(z.object({ id: z.number().int().positive(), qty: z.number().int().min(1).max(LIMITES_DE_ACESSORIOS.porProduto) }))
