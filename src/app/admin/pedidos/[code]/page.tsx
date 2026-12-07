@@ -34,9 +34,10 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
   if (!pedido) notFound();
   const { order, items, accessories, payments } = pedido;
 
-  const emPortugues = items.reduce((n, i) => n + (i.lang === "pt" ? i.quantity : 0), 0);
+  const emPortugues = items.reduce((n, i) => n + (i.lang === "pt" && i.kind !== "ficha" ? i.quantity : 0), 0);
+  const nFichas = items.reduce((n, i) => n + (i.kind === "ficha" ? i.quantity : 0), 0);
   // Lista em texto, uma carta por linha, para colar em outra ferramenta se precisar.
-  const lista = items.map((i) => `${i.quantity} ${i.name}`).join("\n");
+  const lista = items.map((i) => `${i.quantity} ${i.name}${i.kind === "ficha" ? " (ficha)" : ""}`).join("\n");
   const linkCliente = `${siteUrl()}/pedido/${order.token}`;
 
   return (
@@ -56,7 +57,7 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <h2 className="font-display text-[28px] font-bold uppercase tracking-wide">Cartas</h2>
             <span className="text-muted">
-              {order.quantity} cartas · {emPortugues} em português · {folhas(order.quantity)} folhas A4
+              {order.quantity} cartas · {emPortugues} em português{nFichas > 0 ? ` · ${nFichas} fichas grátis` : ""} · {folhas(order.quantity + nFichas)} folhas A4
             </span>
           </div>
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3">
@@ -68,6 +69,7 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
                   {item.quantity}× {item.printedName ?? item.name}
                 </span>
                 <span className="truncate text-xs text-muted">
+                  {item.kind === "ficha" ? "Ficha grátis · " : ""}
                   {item.translated ? `PT traduzida · ${item.name}` : item.lang === "pt" ? `PT oficial · ${item.name}` : "EN"} · {item.setCode.toUpperCase()} {item.collectorNumber}
                 </span>
               </li>

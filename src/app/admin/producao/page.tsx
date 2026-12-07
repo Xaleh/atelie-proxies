@@ -37,6 +37,7 @@ export default async function ProducaoPage({
         lang: i.lang,
         image: i.image,
         quantidade: i.quantity,
+        ficha: i.kind === "ficha",
       })),
     });
   }

@@ -33,6 +33,8 @@ export type ItemDoPedido = {
   quantidade: number;
   /** Texto em português escrito sobre a arte em inglês. */
   traduzida: boolean;
+  /** Ficha de brinde que a cliente deixou no pedido. */
+  ficha?: boolean;
 };
 
 export type PedidoDoLote = { code: string; itens: ItemDoPedido[] };
@@ -96,7 +98,8 @@ export function montarSlots(pedidos: PedidoDoLote[], detalhes: Map<string, Detal
             lang: item.lang,
             thumb: f.normal,
             png: f.png,
-            origem: pedido.code,
+            // fichas do pedido levam a mesma etiqueta das que a produção acrescenta
+            origem: item.ficha ? ORIGEM_FICHA : pedido.code,
           });
         });
       }

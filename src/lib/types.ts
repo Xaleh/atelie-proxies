@@ -53,6 +53,14 @@ export type CartItem = {
   qty: number;
 };
 
+/** Ficha (token) que uma carta do pedido cria: vai de brinde, fora do preço. */
+export type FichaDoCarrinho = {
+  oracleId: string;
+  /** Impressão da ficha (a sugerida ou a que a cliente escolheu). */
+  print: CardPrint;
+  qty: number;
+};
+
 /**
  * Impressão que vai para o pedido. Sem arte escolhida, o texto em português
  * usa a impressão oficial em português quando ela existe.

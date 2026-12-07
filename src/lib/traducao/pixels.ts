@@ -460,7 +460,7 @@ export function limparTexto(
     const Sm = integral(w, h, (j) => mask[j]), rh = Math.max(1, Math.round(H * 0.0025));
     const meio = new Uint8Array(N), halo = new Uint8Array(N), longe = new Uint8Array(N);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) halo[y * w + x] = soma(Sm, x - rh, y - rh, x + rh + 1, y + rh + 1) > 0 ? 1 : 0;
-    let nMeio = 0, sx = 0, sx2 = 0, sl = 0, sl2 = 0, sc = 0, sc2 = 0;
+    let nMeio = 0, sx = 0, sx2 = 0, sl = 0, sl2 = 0, sc = 0;
     for (let j = 0; j < N; j++) {
       if (mask[j] && Math.abs(L[j] - tinta) < 0.55 * Math.abs(Lm - tinta)) continue;
       const fr = fit[j * 3], fg = fit[j * 3 + 1], fb = fit[j * 3 + 2];
@@ -479,7 +479,6 @@ export function limparTexto(
         const k = (0.299 * fr + 0.587 * fg + 0.114 * fb) / Math.max(1, 0.299 * d[j * 4] + 0.587 * d[j * 4 + 1] + 0.114 * d[j * 4 + 2]);
         const c = Math.hypot(d[j * 4] * k - fr, d[j * 4 + 1] * k - fg, d[j * 4 + 2] * k - fb);
         sc += c;
-        sc2 += c * c;
       }
     }
     const nm = Math.max(1, nMeio);

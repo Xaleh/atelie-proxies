@@ -60,9 +60,15 @@ export const orderItems = sqliteTable(
     quantity: integer("quantity").notNull(),
     /** Texto em português escrito sobre a arte em inglês (lang = "pt"). */
     translated: integer("translated", { mode: "boolean" }).notNull().default(false),
+    /** "carta": cobrada normalmente; "ficha": ficha (token) que uma carta do pedido cria, de brinde (fora do preço). */
+    kind: text("kind").$type<TipoDeItem>().notNull().default("carta"),
   },
   (t) => [index("order_items_order_idx").on(t.orderId)],
 );
+
+export const TIPOS_DE_ITEM = ["carta", "ficha"] as const;
+export type TipoDeItem = (typeof TIPOS_DE_ITEM)[number];
+
 
 /** Acessórios do pedido, com nome e preço copiados do catálogo na hora da compra. */
 export const orderAccessories = sqliteTable(

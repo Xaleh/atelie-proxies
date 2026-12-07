@@ -12,6 +12,7 @@ type ItemDoPedido = {
   traduzida: boolean;
   image: string;
   qty: number;
+  tipo?: "carta" | "ficha";
 };
 
 /**
@@ -25,7 +26,7 @@ export function juntarIguais<T extends ItemDoPedido>(itens: T[]): T[] {
   const out: T[] = [];
   const aberta = new Map<string, number>(); // chave → posição da linha que ainda cabe cópias
   for (const item of itens) {
-    const chave = JSON.stringify([item.printId, item.oracleId, item.name, item.printedName, item.set, item.collectorNumber, item.lang, item.traduzida, item.image]);
+    const chave = JSON.stringify([item.printId, item.oracleId, item.name, item.printedName, item.set, item.collectorNumber, item.lang, item.traduzida, item.image, item.tipo ?? "carta"]);
     let resta = item.qty;
     const k = aberta.get(chave);
     if (k !== undefined) {
