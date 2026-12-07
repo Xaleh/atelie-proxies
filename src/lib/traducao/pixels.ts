@@ -1376,9 +1376,11 @@ export function limparSobras(g: Ctx, x0: number, y0: number, x1: number, y1: num
 
   // 1) linha separadora: uma faixa de 1 a 3 px que atravessa quase toda a largura
   const passo = Math.max(2, Math.round(H * 0.004));
-  for (let y = passo; y < h - passo; y++) {
+  const xa0 = Math.round(w * 0.08), xb0 = Math.round(w * 0.92);
+  // longe das bordas de cima e de baixo da área (que podem ser a moldura da caixa)
+  for (let y = Math.max(passo, margem * 3); y < h - Math.max(passo, margem * 3); y++) {
     let mesmoLado = 0, sinal = 0, total = 0;
-    for (let x = Math.round(w * 0.06); x < w * 0.94; x++) {
+    for (let x = xa0; x < xb0; x++) {
       const j = y * w + x, viz = (L[j - passo * w] + L[j + passo * w]) / 2, dif = L[j] - viz;
       total++;
       if (Math.abs(dif) > 0.035) {
@@ -1387,7 +1389,7 @@ export function limparSobras(g: Ctx, x0: number, y0: number, x1: number, y1: num
         if (s2 === sinal) mesmoLado++;
       }
     }
-    if (mesmoLado / total > 0.55) for (let x = 0; x < w; x++) mudar[y * w + x] = 1;
+    if (mesmoLado / total > 0.55) for (let x = xa0; x < xb0; x++) mudar[y * w + x] = 1;
   }
 
   // 2) sobras pequenas: manchas que destoam do fundo suavizado e cabem num quadradinho
@@ -1449,4 +1451,32 @@ export function limparSobras(g: Ctx, x0: number, y0: number, x1: number, y1: num
     }
   }
   if (algum) g.putImageData(img, X, Y);
+}
+
+/**
+ * Borda de baixo da caixa de texto, medida de baixo para cima: abaixo da caixa
+ * a moldura é escura e a borda é uma linha clara logo acima. Molduras como a
+ * gravada de Assassin's Creed têm a caixa mais curta que a padrão. Mede numa
+ * faixa à esquerda do centro (longe do selo e do triângulo). Devolve null se não achar.
+ */
+export function bordaDeBaixoDaCaixa(g: Ctx, W: number, H: number): number | null {
+  const x = Math.round(0.14 * W), w = Math.round(0.26 * W), y0 = Math.round(0.86 * H), y1 = Math.min(g.canvas.height, Math.round(0.95 * H));
+  const d = g.getImageData(x, y0, w, y1 - y0).data;
+  const linha: number[] = [];
+  for (let y = 0; y < y1 - y0; y++) {
+    let s = 0;
+    for (let i = 0; i < w; i++) {
+      const k = (y * w + i) * 4;
+      s += 0.299 * d[k] + 0.587 * d[k + 1] + 0.114 * d[k + 2];
+    }
+    linha.push(s / w);
+  }
+  // sobe pela moldura escura até a primeira linha bem mais clara
+  let y = linha.length - 1;
+  while (y > 0 && linha[y] > 60) y--;
+  while (y > 0 && linha[y] <= 60) y--;
+  if (y <= 0) return null;
+  let topo = y;
+  while (topo > 0 && linha[topo - 1] > linha[y] * 0.75 && y - topo < H * 0.01) topo--;
+  return linha[y] > 110 ? (y0 + topo) / H : null;
 }

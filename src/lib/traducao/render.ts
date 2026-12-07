@@ -28,6 +28,7 @@ import {
   limitesFaixa,
   limparTexto,
   limparSobras,
+  bordaDeBaixoDaCaixa,
   linhasContornadas,
   linhasFundoLiso,
   lum,
@@ -670,7 +671,12 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   const T = { ...GEO.text, y0: GEO.text.y0 + dy }, ext = extensaoTexto(g, GEO.text.x0 * W, (GEO.text.y0 + dy) * H, GEO.text.x1 * W, 0.88 * H);
   // a limpeza começa um pouco antes da primeira letra: a moldura em volta da caixa fica intacta
   const tx0 = ext && ext[0] - 0.01 * W > T.x0 * W ? Math.min(ext[0] - 0.01 * W, 0.085 * W) : T.x0 * W;
-  const tx1 = T.x1 * W, ty0 = T.y0 * H, ty1 = T.y1 * H, pt = info.temPT;
+  // caixa mais curta que a padrão (moldura gravada de Assassin's Creed): a borda de baixo fica intacta
+  const borda = bordaDeBaixoDaCaixa(g, W, H);
+  const caixaCurta = borda != null && borda < 0.915 && borda > 0.86;
+  // caixa mais estreita: o texto original começa bem depois da posição padrão
+  const recuo = ext && ext[0] > 0.093 * W ? ext[0] - T.tx * W : 0;
+  const tx1 = T.x1 * W, ty0 = T.y0 * H, ty1 = caixaCurta ? borda * H - 0.003 * H : T.y1 * H, pt = info.temPT;
   const col = mediana(g, tx0, ty0, tx1 - tx0, (T.ptTop - T.y0) * H);
   const ptY = pt ? acharTopoPR(g, W, H, col, T.ptTop * H) : ty1;
   const rects: Quadro[] = pt
@@ -713,17 +719,18 @@ function moldeModerno(g: Ctx, W: number, H: number, meta: MetaDeImpressao, face:
   const color = corDoTexto(corDaCaixa, fundoDaCaixa, col);
   // o que a limpeza deixou para trás (miolo de símbolo, travessão, linha da ambientação)
   // (duas passadas: a primeira solta o que estava grudado em outra sobra)
-  for (let passada = 0; passada < 2; passada++) for (const q of rects) limparSobras(g, Math.max(0.045 * W, q[0] - 0.025 * W), q[1], q[0] + q[2], q[1] + q[3], H, op.protegido);
+  for (let passada = 0; passada < 2; passada++) for (const q of rects) limparSobras(g, Math.max(0.05 * W, q[0] - 0.012 * W), q[1], q[0] + q[2], q[1] + q[3], H, op.protegido);
   g.restore();
   const ptL = Math.min(ptY, T.ptTop * H, ind ? 0.822 * H : Infinity); // onde o texto passa a desviar do P/R
-  const top = ty0 + 0.006 * H, bottom = pt ? ptL - 0.004 * H : T.fundo * H;
+  const fundoDaCaixaTxt = caixaCurta ? Math.min(T.fundo * H, borda * H - 0.02 * H) : T.fundo * H;
+  const top = ty0 + 0.006 * H, bottom = pt ? ptL - 0.004 * H : fundoDaCaixaTxt;
   const fundoTxt = meta.layout === "modal_dfc" ? 0.868 * H : bottom; // a faixa do verso fica livre
   layoutText(
     g,
     tr,
     {
-      x: T.tx * W,
-      w: (T.tr - T.tx) * W,
+      x: T.tx * W + recuo,
+      w: (T.tr - T.tx) * W - 2 * recuo,
       y: top,
       h: Math.min(bottom, fundoTxt) - top,
       maxX: centrado ? 0.021 * H : 0.0165 * H,
@@ -1313,6 +1320,21 @@ function moldeAutomatico(g: Ctx, W: number, H: number, meta: MetaDeImpressao, fa
 }
 
 /**
+ * Habilidades de mana ("{T}: Add {G}.") ficam como no original, em inglês: todo
+ * jogador entende, e os símbolos saem exatamente como na carta. Só troca quando
+ * o português e o inglês têm o mesmo número dessas linhas (para não embaralhar).
+ */
+function manterAdd(pt: string, en: string): string {
+  const ehMana = (l: string, p: RegExp) => p.test(l.trim());
+  // só a habilidade simples: custo, "Add" e símbolos ("{T}: Add {W}, {U}, or {B}.")
+  const ADD = /^\(?\{[^}]+\}(,\s*\{[^}]+\})*:\s*Add((,|\s|or|\{[^}]+\})+)\.\)?$/, ADICIONE = /^\(?(\{[^}]+\}(,\s*)?)+:\s*Adicione\b/;
+  const linhasPt = pt.split("\n"), daEn = en.split("\n").filter((l) => ehMana(l, ADD));
+  if (!daEn.length || linhasPt.filter((l) => ehMana(l, ADICIONE)).length !== daEn.length) return pt;
+  let k = 0;
+  return linhasPt.map((l) => (ehMana(l, ADICIONE) ? daEn[k++].trim() : l)).join("\n");
+}
+
+/**
  * Devolve uma cópia da imagem com a tradução. `tr.sabor` só aparece se a arte
  * original tiver ambientação. Os símbolos do texto de regras são conferidos
  * contra o original: se a tradução trocou algum, vale o do original. Com o
@@ -1338,7 +1360,7 @@ export async function renderizarTraducao(
   const texto: TextoParaDesenhar = {
     nome: tr.nome,
     tipo: tr.tipo,
-    texto: conferirSimbolos(tr.texto, info.texto).texto,
+    texto: manterAdd(conferirSimbolos(tr.texto, info.texto).texto, info.texto),
     sabor: info.sabor ? tr.sabor : "",
   };
   if (aventura && tr.aventura)
