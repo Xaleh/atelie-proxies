@@ -141,6 +141,7 @@ function Lista() {
   const { adicionar } = useCart();
   const [texto, setTexto] = useState("");
   const [idioma, setIdioma] = useState<"pt" | "en">("pt");
+  const [separarCopias, setSepararCopias] = useState(true);
   const [carregando, setCarregando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
 
@@ -166,6 +167,7 @@ function Lista() {
       adicionar(
         data.entries.map((entry, i) => ({ entry, qty: achadas[i]?.qty ?? 1 })),
         idioma,
+        separarCopias,
       );
       if (data.entries.length)
         avisarAdicionada(
@@ -215,6 +217,10 @@ function Lista() {
           Inglês
         </label>
       </fieldset>
+      <label className="flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" checked={separarCopias} onChange={(e) => setSepararCopias(e.target.checked)} />
+        Mostrar as cópias repetidas lado a lado, para escolher uma arte para cada (ótimo para terrenos)
+      </label>
       <button type="button" className="btn bg-cream text-ink hover:bg-white" disabled={carregando} onClick={importar}>
         {carregando ? "Buscando cartas…" : "Buscar cartas da lista"}
       </button>
@@ -225,8 +231,8 @@ function Lista() {
   );
 }
 
-function Tile({ item, sit, onArtes }: { item: CartItem; sit: Situacao; onArtes: () => void }) {
-  const { mudarIdioma, mudarQuantidade, remover } = useCart();
+function Tile({ item, sit, onArtes, copia }: { item: CartItem; sit: Situacao; onArtes: () => void; copia: { n: number; total: number } | null }) {
+  const { mudarIdioma, mudarQuantidade, remover, separar, juntar } = useCart();
   const { print, modo } = sit;
   const emPt = item.lang === "pt";
   const nomePt = modo === "traduzida" ? sit.tr?.nome : modo === "oficial" ? print.printedName : (item.pt?.printedName ?? sit.tr?.nome);
@@ -263,6 +269,7 @@ function Tile({ item, sit, onArtes }: { item: CartItem; sit: Situacao; onArtes: 
       <div className="min-w-0">
         <div className="truncate font-bold">{emPt && nomePt ? nomePt : item.name}</div>
         <div className="truncate text-[13px] text-muted">{emPt && nomePt ? item.name : (nomePt ?? print.setName)}</div>
+        {copia && <div className="text-[12px] font-semibold text-gold">Cópia {copia.n} de {copia.total}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Seal modo={modo} carregando={sit.carregando} />
@@ -277,7 +284,7 @@ function Tile({ item, sit, onArtes }: { item: CartItem; sit: Situacao; onArtes: 
           type="button"
           aria-pressed={!emPt}
           className={`min-h-11 flex-1 cursor-pointer text-sm ${!emPt ? "bg-cream font-bold text-ink" : "font-semibold text-muted"}`}
-          onClick={() => mudarIdioma(item.oracleId, "en")}
+          onClick={() => mudarIdioma(item.chave, "en")}
         >
           EN
         </button>
@@ -295,20 +302,20 @@ function Tile({ item, sit, onArtes }: { item: CartItem; sit: Situacao; onArtes: 
                   : "Esta carta ainda não tem texto em português"
           }
           className={`min-h-11 flex-1 text-sm ${emPt ? "bg-rust font-bold text-cream" : "font-semibold text-muted"} ${ptPossivel || emPt ? "cursor-pointer" : "cursor-not-allowed opacity-40"}`}
-          onClick={() => mudarIdioma(item.oracleId, "pt")}
+          onClick={() => mudarIdioma(item.chave, "pt")}
         >
           PT
         </button>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-2">
         <div className="flex items-center gap-1">
-          <button type="button" aria-label={`Diminuir ${item.name}`} className="h-11 w-11 cursor-pointer rounded-[10px] border-[1.5px] border-edge text-lg font-bold" onClick={() => (item.qty > 1 ? mudarQuantidade(item.oracleId, item.qty - 1) : remover(item.oracleId))}>
+          <button type="button" aria-label={`Diminuir ${item.name}`} className="h-11 w-11 cursor-pointer rounded-[10px] border-[1.5px] border-edge text-lg font-bold" onClick={() => (item.qty > 1 ? mudarQuantidade(item.chave, item.qty - 1) : remover(item.chave))}>
             −
           </button>
           <span className="min-w-7 text-center font-bold" aria-label={`${item.qty} cópias`}>
             {item.qty}
           </span>
-          <button type="button" aria-label={`Aumentar ${item.name}`} className="h-11 w-11 cursor-pointer rounded-[10px] border-[1.5px] border-edge text-lg font-bold" onClick={() => mudarQuantidade(item.oracleId, item.qty + 1)}>
+          <button type="button" aria-label={`Aumentar ${item.name}`} className="h-11 w-11 cursor-pointer rounded-[10px] border-[1.5px] border-edge text-lg font-bold" onClick={() => mudarQuantidade(item.chave, item.qty + 1)}>
             +
           </button>
         </div>
@@ -316,6 +323,26 @@ function Tile({ item, sit, onArtes }: { item: CartItem; sit: Situacao; onArtes: 
           Trocar arte
         </button>
       </div>
+      {item.qty > 1 && (
+        <button
+          type="button"
+          className="min-h-9 cursor-pointer text-left text-[13px] text-muted underline hover:text-cream"
+          title="Mostra cada cópia lado a lado, para escolher uma arte diferente em cada uma"
+          onClick={() => separar(item.chave)}
+        >
+          Uma arte para cada cópia
+        </button>
+      )}
+      {copia?.n === 1 && (
+        <button
+          type="button"
+          className="min-h-9 cursor-pointer text-left text-[13px] text-muted underline hover:text-cream"
+          title="Volta a ser uma carta só com a quantidade, usando a arte desta primeira cópia"
+          onClick={() => juntar(item.oracleId)}
+        >
+          Juntar as {copia.total} cópias
+        </button>
+      )}
     </article>
   );
 }
@@ -404,7 +431,18 @@ export function Montador({ tabela }: { tabela: Tabela }) {
   const { itens, pronto, quantidade, acessorios, tudoEmPortugues, limpar, escolherArte } = useCart();
   /** Carta com a janela de artes aberta; as setas da janela passam pelas cartas na ordem da tela. */
   const [artesDe, setArtesDe] = useState<string | null>(null);
-  const posicaoArtes = artesDe ? itens.findIndex((i) => i.oracleId === artesDe) : -1;
+  const posicaoArtes = artesDe ? itens.findIndex((i) => i.chave === artesDe) : -1;
+  // cópias separadas da mesma carta: "Cópia 2 de 4"
+  const totalDe = new Map<string, number>();
+  for (const i of itens) totalDe.set(i.oracleId, (totalDe.get(i.oracleId) ?? 0) + 1);
+  const vistas = new Map<string, number>();
+  const copiaDe = (i: CartItem) => {
+    const total = totalDe.get(i.oracleId) ?? 1;
+    if (total < 2) return null;
+    const n = (vistas.get(i.oracleId) ?? 0) + 1;
+    vistas.set(i.oracleId, n);
+    return { n, total };
+  };
   const itemArtes = posicaoArtes >= 0 ? itens[posicaoArtes] : null;
   const linhas = linhasDe(acessorios, tabela.produtos);
   const { situacao, emPortugues } = useSituacoes(itens);
@@ -448,7 +486,7 @@ export function Montador({ tabela }: { tabela: Tabela }) {
           )}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(190px,1fr))] sm:gap-3.5">
             {itens.map((item) => (
-              <Tile key={item.oracleId} item={item} sit={situacao(item)} onArtes={() => setArtesDe(item.oracleId)} />
+              <Tile key={item.chave} item={item} sit={situacao(item)} copia={copiaDe(item)} onArtes={() => setArtesDe(item.chave)} />
             ))}
           </div>
         </section>
@@ -461,9 +499,9 @@ export function Montador({ tabela }: { tabela: Tabela }) {
           oracleId={itemArtes.oracleId}
           nome={itemArtes.name}
           atualId={situacao(itemArtes).print.id}
-          onEscolher={(p) => escolherArte(itemArtes.oracleId, p)}
+          onEscolher={(p) => escolherArte(itemArtes.chave, p)}
           onClose={() => setArtesDe(null)}
-          navegacao={{ posicao: posicaoArtes, total: itens.length, irPara: (n) => setArtesDe(itens[n]?.oracleId ?? null) }}
+          navegacao={{ posicao: posicaoArtes, total: itens.length, irPara: (n) => setArtesDe(itens[n]?.chave ?? null) }}
         />
       )}
       <AvisoDeAdicionada />

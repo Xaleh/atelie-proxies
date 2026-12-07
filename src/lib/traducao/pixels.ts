@@ -279,6 +279,78 @@ export function corDoTexto(op: OpcoesDeLimpeza | null, fundo: RGB | null, padrao
 }
 
 /**
+ * Fundo suave da área (superfície de 2º grau por canal), ajustada só aos pixels
+ * que `usar` aceita e refeita sem os que ficam longe dela (letras, marca d'água).
+ */
+function fundoSuave(d: Uint8ClampedArray, w: number, h: number, usar: (j: number) => boolean): Float32Array {
+  const N = w * h, out = new Float32Array(N * 3);
+  const ok = new Uint8Array(N);
+  for (let j = 0; j < N; j++) ok[j] = usar(j) ? 1 : 0;
+  const base = (x: number, y: number) => {
+    const u = (2 * x) / w - 1, v = (2 * y) / h - 1;
+    return [1, u, v, u * u, u * v, v * v];
+  };
+  for (let volta = 0; volta < 4; volta++) {
+    const A = Array.from({ length: 6 }, () => new Float64Array(6)), B = [0, 1, 2].map(() => new Float64Array(6));
+    const passo = Math.max(1, Math.round(Math.sqrt(N / 20000)));
+    for (let y = 0; y < h; y += passo)
+      for (let x = 0; x < w; x += passo) {
+        const j = y * w + x;
+        if (!ok[j]) continue;
+        const f = base(x, y);
+        for (let a = 0; a < 6; a++) {
+          for (let b = 0; b < 6; b++) A[a][b] += f[a] * f[b];
+          for (let c = 0; c < 3; c++) B[c][a] += f[a] * d[j * 4 + c];
+        }
+      }
+    const coef = B.map((b) => resolver(A, b));
+    let soma2 = 0, n = 0;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const j = y * w + x, f = base(x, y);
+        for (let c = 0; c < 3; c++) {
+          let v = 0;
+          for (let a = 0; a < 6; a++) v += coef[c][a] * f[a];
+          out[j * 3 + c] = v;
+        }
+        if (ok[j]) {
+          soma2 += (d[j * 4] - out[j * 3]) ** 2 + (d[j * 4 + 1] - out[j * 3 + 1]) ** 2 + (d[j * 4 + 2] - out[j * 3 + 2]) ** 2;
+          n++;
+        }
+      }
+    const lim = Math.max(12, 2 * Math.sqrt(soma2 / Math.max(1, n)));
+    for (let j = 0; j < N; j++)
+      if (ok[j] && Math.hypot(d[j * 4] - out[j * 3], d[j * 4 + 1] - out[j * 3 + 1], d[j * 4 + 2] - out[j * 3 + 2]) > lim) ok[j] = 0;
+  }
+  return out;
+}
+
+/** Resolve A·x = b (6×6) por eliminação de Gauss; devolve zeros se não der. */
+function resolver(A0: Float64Array[], b0: Float64Array): number[] {
+  const n = b0.length, A = A0.map((r) => Array.from(r)), b = Array.from(b0);
+  for (let i = 0; i < n; i++) A[i][i] += 1e-6;
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let k = i + 1; k < n; k++) if (Math.abs(A[k][i]) > Math.abs(A[p][i])) p = k;
+    [A[i], A[p]] = [A[p], A[i]];
+    [b[i], b[p]] = [b[p], b[i]];
+    if (Math.abs(A[i][i]) < 1e-12) return new Array(n).fill(0);
+    for (let k = i + 1; k < n; k++) {
+      const f = A[k][i] / A[i][i];
+      for (let c = i; c < n; c++) A[k][c] -= f * A[i][c];
+      b[k] -= f * b[i];
+    }
+  }
+  const x = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s2 = b[i];
+    for (let c = i + 1; c < n; c++) s2 -= A[i][c] * x[c];
+    x[i] = s2 / A[i][i];
+  }
+  return x;
+}
+
+/**
  * Apaga só as letras de uma área e preenche cada pixel apagado com o que está
  * em volta. O resto (arte vista através da caixa translúcida, textura,
  * desenhos, marca d'água pequena) fica como estava. Devolve a cor do fundo que
@@ -380,33 +452,43 @@ export function limparTexto(
   }
 
   // marca d'água grande atrás do texto (símbolo de facção, de guilda…): não dá para reconstruir o que as
-  // letras cobriam sem inventar, então ela sai inteira e fica só o papel da caixa
+  // letras cobriam sem inventar, então ela sai inteira e fica só o papel da caixa. O papel pode ter degradê
+  // (caixas de duas cores), então o "fundo" é uma superfície suave ajustada à caixa, não uma cor só.
   if (dir < 0) {
-    const med = corDoMeio();
-    const meio = new Uint8Array(N);
-    let nMeio = 0;
+    const fit = fundoSuave(d, w, h, (j) => !mask[j]);
+    // a borda suavizada das letras não conta como marca d'água
+    const Sm = integral(w, h, (j) => mask[j]), rh = Math.max(1, Math.round(H * 0.0025));
+    const meio = new Uint8Array(N), halo = new Uint8Array(N), longe = new Uint8Array(N);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) halo[y * w + x] = soma(Sm, x - rh, y - rh, x + rh + 1, y + rh + 1) > 0 ? 1 : 0;
+    let nMeio = 0, sx = 0, sx2 = 0, sl = 0, sl2 = 0, sc = 0, sc2 = 0;
     for (let j = 0; j < N; j++) {
       if (mask[j] && Math.abs(L[j] - tinta) < 0.55 * Math.abs(Lm - tinta)) continue;
-      if (Math.hypot(d[j * 4] - med[0], d[j * 4 + 1] - med[1], d[j * 4 + 2] - med[2]) > 40) {
+      const fr = fit[j * 3], fg = fit[j * 3 + 1], fb = fit[j * 3 + 2];
+      const dist = Math.hypot(d[j * 4] - fr, d[j * 4 + 1] - fg, d[j * 4 + 2] - fb);
+      if (dist <= 10) continue;
+      longe[j] = 1; // na hora de tirar, vai também a borda clarinha do desenho
+      if (dist > 18 && !halo[j]) {
         meio[j] = 1;
         nMeio++;
-      }
-    }
-    // marca d'água = um desenho só, de um tom parecido; arte vista através da caixa translúcida tem muitas cores e fica
-    let sl = 0, sl2 = 0, sc = 0, sc2 = 0;
-    for (let j = 0; j < N; j++)
-      if (meio[j]) {
-        sl += L[j];
-        sl2 += L[j] * L[j];
-        const c = croma(d[j * 4], d[j * 4 + 1], d[j * 4 + 2]);
+        sx += j % w;
+        sx2 += (j % w) ** 2;
+        const rl = L[j] - (0.299 * fr + 0.587 * fg + 0.114 * fb) / 255;
+        sl += rl;
+        sl2 += rl * rl;
+        // quanto a cor muda além do brilho: a marca d'água é o mesmo papel, só mais escuro
+        const k = (0.299 * fr + 0.587 * fg + 0.114 * fb) / Math.max(1, 0.299 * d[j * 4] + 0.587 * d[j * 4 + 1] + 0.114 * d[j * 4 + 2]);
+        const c = Math.hypot(d[j * 4] * k - fr, d[j * 4 + 1] * k - fg, d[j * 4 + 2] * k - fb);
         sc += c;
         sc2 += c * c;
       }
+    }
     const nm = Math.max(1, nMeio);
-    const dpL = Math.sqrt(Math.max(0, sl2 / nm - (sl / nm) ** 2)), dpC = Math.sqrt(Math.max(0, sc2 / nm - (sc / nm) ** 2));
-    if (op.marca ?? (nMeio / N > 0.14 && dpL < 0.11 && dpC < 22)) {
+    const mL = sl / nm, dpL = Math.sqrt(Math.max(0, sl2 / nm - mL * mL)), mC = sc / nm;
+    const cx = sx / nm / w, espalhado = Math.sqrt(Math.max(0, sx2 / nm - (sx / nm) ** 2)) / w; // um desenho só, no meio da caixa
+    const ehMarca = nMeio / N > 0.04 && nMeio / N < 0.6 && mL < 0.05 && dpL < 0.1 && mC < 30 && Math.abs(cx - 0.5) < 0.2 && espalhado < 0.26;
+    if (op.marca ?? ehMarca) {
       op.marca = true;
-      for (let j = 0; j < N; j++) if (meio[j]) mask[j] = 1;
+      for (let j = 0; j < N; j++) if (longe[j]) mask[j] = 1;
     }
   }
 

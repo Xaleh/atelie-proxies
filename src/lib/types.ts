@@ -36,6 +36,11 @@ export type Lang = "en" | "pt";
 export type Arte = "padrao" | "en" | "pt";
 
 export type CartItem = {
+  /**
+   * Identifica a linha no carrinho. Uma carta pode ter várias linhas (uma por
+   * cópia, cada uma com sua arte); a primeira usa o próprio oracleId.
+   */
+  chave: string;
   oracleId: string;
   name: string;
   /** Arte em inglês (a padrão ou a escolhida). */

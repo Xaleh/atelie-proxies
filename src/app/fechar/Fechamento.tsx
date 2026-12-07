@@ -9,6 +9,7 @@ import { LinhasDeAcessorios } from "@/components/ContaDoPedido";
 import { linhasDe } from "@/lib/acessorios";
 import { calcularPedido, type Entrega, type Tabela } from "@/lib/pricing";
 import { useSituacoes } from "@/lib/traducao/carrinho";
+import { juntarIguais } from "@/lib/itens-do-pedido";
 
 type Erros = Partial<Record<"nome" | "contato" | "cep" | "endereco" | "itens" | "pedido", string>>;
 
@@ -55,7 +56,8 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
           site: form.get("site") ?? "",
           totalEsperado: totais.total,
           acessorios: linhas.map((l) => ({ id: l.produto.id, qty: l.qty })),
-          itens: itens.map((item) => {
+          // cópias separadas no montador com a mesma arte voltam a ser uma linha só
+          itens: juntarIguais(itens.map((item) => {
             const { print: p, modo, tr } = situacao(item);
             const traduzida = modo === "traduzida";
             return {
@@ -70,7 +72,7 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
               image: p.image,
               qty: item.qty,
             };
-          }),
+          })),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string; erros?: Erros; tabela?: Tabela };

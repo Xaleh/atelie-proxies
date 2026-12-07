@@ -17,11 +17,17 @@ type Carrinho = {
   acessorios: Escolha[];
   /** Define quantas unidades de um acessório vão no pedido; zero tira. */
   mudarAcessorio: (id: number, qty: number) => void;
-  adicionar: (entradas: Array<{ entry: CatalogEntry; qty: number }>, idioma: Lang) => void;
-  mudarQuantidade: (oracleId: string, qty: number) => void;
-  mudarIdioma: (oracleId: string, lang: Lang) => void;
-  escolherArte: (oracleId: string, print: CardPrint) => void;
-  remover: (oracleId: string) => void;
+  /** `separar`: cada cópia entra como uma carta à parte, para escolher uma arte para cada. */
+  adicionar: (entradas: Array<{ entry: CatalogEntry; qty: number }>, idioma: Lang, separar?: boolean) => void;
+  // as funções abaixo recebem a `chave` da linha do carrinho
+  mudarQuantidade: (chave: string, qty: number) => void;
+  mudarIdioma: (chave: string, lang: Lang) => void;
+  escolherArte: (chave: string, print: CardPrint) => void;
+  remover: (chave: string) => void;
+  /** Divide a linha em uma carta por cópia, lado a lado, cada uma com a arte que estava. */
+  separar: (chave: string) => void;
+  /** Junta de volta todas as cópias da carta numa linha só, com a arte da primeira. */
+  juntar: (oracleId: string) => void;
   tudoEmPortugues: () => void;
   limpar: () => void;
 };
@@ -30,6 +36,18 @@ const Ctx = createContext<Carrinho | null>(null);
 
 function limitar(qty: number): number {
   return Math.max(1, Math.min(loja.maxCopiasPorCarta, Math.round(qty) || 1));
+}
+
+let contador = 0;
+/** Chave nova para uma cópia separada da carta. */
+function novaChave(oracleId: string): string {
+  contador++;
+  return `${oracleId}#${Date.now().toString(36)}${contador.toString(36)}`;
+}
+
+/** Linhas de uma cópia cada, com a mesma arte e idioma da linha original. */
+function copias(item: CartItem, n: number, manterPrimeira: boolean): CartItem[] {
+  return Array.from({ length: n }, (_, i) => ({ ...item, qty: 1, chave: i === 0 && manterPrimeira ? item.chave : novaChave(item.oracleId) }));
 }
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
@@ -41,9 +59,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     try {
       const salvo = window.localStorage.getItem(CHAVE);
       // Carrinhos antigos não tinham a escolha de arte: viram "padrao".
-      const lidos = salvo ? (JSON.parse(salvo) as Array<Omit<CartItem, "arte"> & { arte?: CartItem["arte"] }>) : [];
+      // Carrinhos de antes da separação por cópia não tinham chave: usam o oracleId.
+      const lidos = salvo
+        ? (JSON.parse(salvo) as Array<Omit<CartItem, "arte" | "chave"> & { arte?: CartItem["arte"]; chave?: string }>)
+        : [];
       // eslint-disable-next-line react-hooks/set-state-in-effect -- leitura única do navegador ao montar
-      if (lidos.length) setItens(lidos.map((i) => ({ ...i, arte: i.arte ?? "padrao" })));
+      if (lidos.length) setItens(lidos.map((i) => ({ ...i, arte: i.arte ?? "padrao", chave: i.chave ?? i.oracleId })));
       const extras = JSON.parse(window.localStorage.getItem(CHAVE_ACESSORIOS) ?? "[]") as unknown;
       if (Array.isArray(extras)) {
         const validos = extras.filter((e): e is Escolha => Number.isInteger(e?.id) && Number.isInteger(e?.qty) && e.qty > 0);
@@ -65,29 +86,33 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
   }, [itens, acessorios, pronto]);
 
-  const adicionar = useCallback<Carrinho["adicionar"]>((entradas, idioma) => {
+  const adicionar = useCallback<Carrinho["adicionar"]>((entradas, idioma, separar = false) => {
     setItens((atual) => {
       const proximo = [...atual];
       for (const { entry, qty } of entradas) {
-        const i = proximo.findIndex((x) => x.oracleId === entry.oracleId);
-        if (i >= 0) proximo[i] = { ...proximo[i], qty: limitar(proximo[i].qty + qty) };
-        else
-          proximo.push({
-            oracleId: entry.oracleId,
-            name: entry.name,
-            en: entry.en,
-            pt: entry.pt,
-            lang: idioma,
-            arte: "padrao",
-            qty: limitar(qty),
-          });
+        const n = limitar(qty);
+        // depois da última linha que já existe da carta, para as cópias ficarem juntas
+        let fim = -1;
+        proximo.forEach((x, k) => x.oracleId === entry.oracleId && (fim = k));
+        const jaSeparada = fim >= 0 && proximo.filter((x) => x.oracleId === entry.oracleId).length > 1;
+        if (fim >= 0 && !separar && !jaSeparada) {
+          proximo[fim] = { ...proximo[fim], qty: limitar(proximo[fim].qty + n) };
+          continue;
+        }
+        const base: CartItem =
+          fim >= 0
+            ? { ...proximo[fim], qty: n }
+            : { chave: entry.oracleId, oracleId: entry.oracleId, name: entry.name, en: entry.en, pt: entry.pt, lang: idioma, arte: "padrao", qty: n };
+        const novas = separar || jaSeparada ? copias(base, n, fim < 0) : [base];
+        if (fim >= 0) proximo.splice(fim + 1, 0, ...novas);
+        else proximo.push(...novas);
       }
       return proximo;
     });
   }, []);
 
-  const alterar = useCallback((oracleId: string, fn: (item: CartItem) => CartItem) => {
-    setItens((atual) => atual.map((x) => (x.oracleId === oracleId ? fn(x) : x)));
+  const alterar = useCallback((chave: string, fn: (item: CartItem) => CartItem) => {
+    setItens((atual) => atual.map((x) => (x.chave === chave ? fn(x) : x)));
   }, []);
 
   const valor = useMemo<Carrinho>(() => {
@@ -116,7 +141,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         alterar(id, (x) =>
           print.lang === "pt" ? { ...x, pt: print, arte: "pt", lang: "pt" } : { ...x, en: print, arte: "en" },
         ),
-      remover: (id) => setItens((atual) => atual.filter((x) => x.oracleId !== id)),
+      remover: (id) => setItens((atual) => atual.filter((x) => x.chave !== id)),
+      separar: (id) => setItens((atual) => atual.flatMap((x) => (x.chave === id ? copias(x, x.qty, true) : [x]))),
+      juntar: (oracleId) =>
+        setItens((atual) => {
+          const delas = atual.filter((x) => x.oracleId === oracleId);
+          if (delas.length < 2) return atual;
+          const qty = limitar(delas.reduce((n, x) => n + x.qty, 0));
+          return atual.flatMap((x) => (x === delas[0] ? [{ ...x, chave: oracleId, qty }] : x.oracleId === oracleId ? [] : [x]));
+        }),
       tudoEmPortugues: () => setItens((atual) => atual.map((x) => ({ ...x, lang: "pt" }))),
       limpar: () => {
         setItens([]);
