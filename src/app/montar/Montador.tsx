@@ -97,7 +97,7 @@ function Busca() {
           type="search"
           autoComplete="off"
           className="field"
-          placeholder="Ex.: raio, sol ring"
+          placeholder="Ex.: raio, sol ring · fichas: t: tesouro"
           value={termo}
           onChange={(e) => setTermo(e.target.value)}
         />
@@ -105,7 +105,8 @@ function Busca() {
       <div aria-live="polite" className="min-h-6 text-sm text-muted">
         {carregando && "Buscando…"}
         {erro && <span className="text-gold-soft">{erro}</span>}
-        {!carregando && !erro && visiveis?.length === 0 && "Nenhuma carta com esse nome."}
+        {!carregando && !erro && visiveis?.length === 0 && (/^t:/i.test(termo.trim()) ? "Nenhuma ficha com esse nome." : "Nenhuma carta com esse nome.")}
+        {!carregando && !erro && visiveis == null && "Para buscar uma ficha, escreva t: e o nome. Ex.: t: tesouro"}
       </div>
       {visiveis && visiveis.length > 0 && (
         <ul className="max-h-[340px] overflow-y-auto rounded-[10px] border border-line">
@@ -116,6 +117,7 @@ function Busca() {
               <div className="min-w-0 flex-1">
                 <div className="truncate font-semibold">{entry.pt?.printedName ?? entry.name}</div>
                 <div className="truncate text-[13px] text-muted">
+                  {/token/i.test(entry.en.meta?.tipo ?? "") && <span className="font-semibold text-gold">Ficha · </span>}
                   {entry.pt?.printedName ? entry.name : "Só em inglês"}
                 </div>
               </div>
@@ -201,7 +203,7 @@ function Lista() {
           id="lista"
           rows={6}
           className="field py-3 font-mono text-[13px] leading-relaxed"
-          placeholder={"1 Sol Ring\n4 Lightning Bolt\n4 Llanowar Elves"}
+          placeholder={"1 Sol Ring\n4 Lightning Bolt\n4 Llanowar Elves\n2 t: Treasure"}
           value={texto}
           onChange={(e) => setTexto(e.target.value)}
         />

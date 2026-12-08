@@ -263,7 +263,10 @@ function Avulsa({
         <ul className="max-h-64 overflow-y-auto rounded-[10px] border border-line">
           {visiveis.map((entry) => (
             <li key={entry.oracleId} className="flex items-center gap-2 border-b border-line p-2 last:border-b-0">
-              <span className="min-w-0 flex-1 truncate">{entry.pt?.printedName ?? entry.name}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {/token/i.test(entry.en.meta?.tipo ?? "") && <span className="font-semibold text-gold">Ficha · </span>}
+                {entry.pt?.printedName ?? entry.name}
+              </span>
               <button type="button" className="btn btn-ghost min-h-11 px-3 text-xs" onClick={() => onAdd(entry, "en")}>
                 + EN
               </button>

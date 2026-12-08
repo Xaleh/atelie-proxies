@@ -323,13 +323,13 @@ export async function textosOficiaisEmPortugues(oracleIds: string[]): Promise<Ma
 }
 
 /** Para cada carta, a impressão em português mais recente, se existir. */
-async function impressoesEmPortugues(oracleIds: string[]): Promise<Map<string, CardPrint>> {
+async function impressoesEmPortugues(oracleIds: string[], fichas = false): Promise<Map<string, CardPrint>> {
   const porOracle = new Map<string, CardPrint>();
   const unicos = [...new Set(oracleIds)];
   for (let i = 0; i < unicos.length; i += 20) {
     if (i > 0) await pausa(100);
     const grupo = unicos.slice(i, i + 20).map((id) => `oracleid:${id}`).join(" or ");
-    const prints = await search(`lang:pt (${grupo})`, { unique: "cards", order: "released", dir: "desc" });
+    const prints = await search(`lang:pt (${grupo})${fichas ? " include:extras" : ""}`, { unique: "cards", order: "released", dir: "desc" });
     for (const p of prints) if (!porOracle.has(p.oracleId)) porOracle.set(p.oracleId, p);
   }
   return porOracle;
@@ -343,8 +343,71 @@ function comPortugues(ens: CardPrint[], pts: Map<string, CardPrint>): CatalogEnt
   return ens.map((en) => ({ oracleId: en.oracleId, name: en.name, en, pt: pts.get(en.oracleId) ?? null }));
 }
 
-/** Busca por nome em inglês ou em português. Devolve até `limite` cartas. */
+/** "t: tesouro" (ou "t:tesouro"): a busca é só de fichas (tokens). Devolve o nome, ou null. */
+export function nomeDeFicha(termo: string): string | null {
+  const m = termo.trim().match(/^t:\s*(.+)$/i);
+  return m ? m[1].trim() : null;
+}
+
+/**
+ * Fichas (tokens) pelo nome em inglês ou em português. O Scryfall esconde as
+ * fichas da busca comum; aqui elas entram e as cartas comuns ficam de fora.
+ * Fichas de mesmo nome com corpos diferentes (Soldado 1/1, Soldado 2/2…) vêm separadas.
+ */
+/**
+ * O Scryfall quase não tem fichas impressas em português, então a busca pelo
+ * nome em português não acha nada. Os nomes mais comuns são trocados pelo
+ * nome em inglês antes de buscar.
+ */
+const FICHAS_EM_PORTUGUES: Record<string, string> = {
+  tesouro: "Treasure", pista: "Clue", comida: "Food", sangue: "Blood", mapa: "Map",
+  "pedra de poder": "Powerstone", soldado: "Soldier", zumbi: "Zombie", espirito: "Spirit", goblin: "Goblin",
+  elfo: "Elf", "elfo guerreiro": "Elf Warrior", saprofita: "Saproling", anjo: "Angel", dragao: "Dragon",
+  besta: "Beast", lobo: "Wolf", gato: "Cat", humano: "Human", "humano soldado": "Human Soldier",
+  ave: "Bird", passaro: "Bird", inseto: "Insect", serpente: "Snake", cobra: "Snake", vampiro: "Vampire",
+  demonio: "Demon", golem: "Golem", construto: "Construct", servo: "Servo", thopter: "Thopter",
+  "toptero": "Thopter", planta: "Plant", elemental: "Elemental", ilusao: "Illusion", cavaleiro: "Knight",
+  guerreiro: "Warrior", pirata: "Pirate", dinossauro: "Dinosaur", eldrazi: "Eldrazi", "eldrazi cria": "Eldrazi Spawn",
+  "cria eldrazi": "Eldrazi Spawn", rato: "Rat", morcego: "Bat", urso: "Bear", hidra: "Hydra", esquilo: "Squirrel",
+  emblema: "Emblem", monarca: "The Monarch", iniciativa: "The Initiative", energia: "Energy Reserve",
+  veneno: "Poison Counter", experiencia: "Experience", ovelha: "Sheep", cervo: "Elk", alce: "Elk",
+  germe: "Phyrexian Germ", "germe phyrexiano": "Phyrexian Germ", incubadora: "Incubator",
+  fada: "Faerie", "fada ladina": "Faerie Rogue", ladino: "Rogue", clerigo: "Cleric", mago: "Wizard",
+  orc: "Orc", "orc exercito": "Orc Army", exercito: "Orc Army", anel: "The Ring", "o anel": "The Ring",
+};
+
+function semAcento(t: string): string {
+  return t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+export async function buscarFichas(termo: string, limite = 12): Promise<CatalogEntry[]> {
+  termo = FICHAS_EM_PORTUGUES[semAcento(termo)] ?? termo;
+  const nome = aspas(termo);
+  const [emIngles, emPortugues] = await Promise.all([
+    search(`t:token include:extras name:${nome}`, { unique: "cards", order: "released", dir: "desc" }),
+    search(`lang:pt t:token include:extras name:${nome}`, { unique: "cards", order: "released", dir: "desc" }).catch(() => [] as CardPrint[]),
+  ]);
+  const ens = new Map<string, CardPrint>();
+  for (const p of emIngles) if (p.lang === "en" && !ens.has(p.oracleId)) ens.set(p.oracleId, p);
+  const soEmPt = [...new Set(emPortugues.map((p) => p.oracleId))].filter((id) => !ens.has(id));
+  if (soEmPt.length) {
+    const achadas = await search(`(${soEmPt.slice(0, limite).map((id) => `oracleid:${id}`).join(" or ")}) lang:en include:extras`, { unique: "cards" });
+    for (const p of achadas) if (!ens.has(p.oracleId)) ens.set(p.oracleId, p);
+  }
+  // nome exato primeiro (Tesouro antes de "Tesouro Enterrado"…)
+  const exato = (p: CardPrint) => Number(p.name.toLowerCase() === termo.trim().toLowerCase());
+  const lista = [...ens.values()].sort((a, b) => exato(b) - exato(a)).slice(0, limite);
+  const pts = new Map<string, CardPrint>();
+  for (const p of emPortugues) if (!pts.has(p.oracleId)) pts.set(p.oracleId, p);
+  const semPt = lista.filter((p) => !pts.has(p.oracleId)).map((p) => p.oracleId);
+  if (semPt.length) for (const [id, p] of await impressoesEmPortugues(semPt, true)) pts.set(id, p);
+  return comPortugues(lista, pts);
+}
+
+/** Busca por nome em inglês ou em português. Devolve até `limite` cartas. "t: nome" busca fichas. */
 export async function buscarCartas(termo: string, limite = 12): Promise<CatalogEntry[]> {
+  const ficha = nomeDeFicha(termo);
+  if (ficha) return ficha.length >= 2 ? buscarFichas(ficha, limite) : [];
   const nome = aspas(termo);
   // A busca pelo nome em português é um extra: se ela falhar, a busca em
   // inglês continua valendo.
@@ -384,9 +447,27 @@ export async function buscarCartas(termo: string, limite = 12): Promise<CatalogE
 export async function buscarPorNomes(
   nomes: string[],
 ): Promise<{ entries: CatalogEntry[]; notFound: string[] }> {
-  const { found, notFound } = await collection(nomes.map((name) => ({ name })));
+  // linhas "t: nome" são fichas (cobradas como carta, porque foi a cliente que pediu)
+  const comuns = nomes.filter((n) => !nomeDeFicha(n));
+  const { found, notFound } = comuns.length ? await collection(comuns.map((name) => ({ name }))) : { found: [], notFound: [] };
   const pts = await impressoesEmPortugues(found.map((p) => p.oracleId));
-  return { entries: comPortugues(found, pts), notFound };
+  const achadasComuns = comPortugues(found, pts);
+  // o Scryfall devolve na ordem pedida, pulando as que não achou: refaz a ordem da lista
+  const naoAchadas = new Set(notFound.map((n) => n.toLowerCase()));
+  const entries: CatalogEntry[] = [];
+  const faltam = [...notFound];
+  let k = 0;
+  for (const n of nomes) {
+    const ficha = nomeDeFicha(n);
+    if (!ficha) {
+      if (!naoAchadas.has(n.toLowerCase()) && achadasComuns[k]) entries.push(achadasComuns[k++]);
+      continue;
+    }
+    const [melhor] = ficha.length >= 2 ? await buscarFichas(ficha, 1).catch(() => []) : [];
+    if (melhor) entries.push(melhor);
+    else faltam.push(n);
+  }
+  return { entries, notFound: faltam };
 }
 
 /**
