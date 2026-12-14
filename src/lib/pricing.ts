@@ -51,8 +51,16 @@ export type TotaisDoPedido = {
  * Conta completa do pedido: cartas, acessórios, desconto do combo e frete.
  * O desconto vale sobre cartas + acessórios; o frete fica de fora.
  */
-export function calcularPedido(tabela: Tabela, quantidade: number, entrega: Entrega, linhas: Linha[]): TotaisDoPedido {
-  const cartas = calcularTotais(tabela.valores, quantidade, entrega);
+export function calcularPedido(
+  tabela: Tabela,
+  quantidade: number,
+  entrega: Entrega,
+  linhas: Linha[],
+  /** Frete cotado no Melhor Envio; sem ele, vale o frete fixo de Valores. */
+  freteCotado?: number | null,
+): TotaisDoPedido {
+  const fixo = calcularTotais(tabela.valores, quantidade, entrega);
+  const cartas = freteCotado != null && entrega === "envio" && quantidade > 0 ? { ...fixo, frete: freteCotado } : fixo;
   const acessorios = linhas.reduce((n, l) => n + l.produto.centavos * l.qty, 0);
   const formado = comboDoPedido(quantidade, linhas);
   const desconto = formado ? descontoEmCentavos(tabela.combos[formado], cartas.subtotal + acessorios) : 0;

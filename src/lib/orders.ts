@@ -2,10 +2,11 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { loja } from "@/config/loja";
 import { db, schema } from "./db";
+import { descreverFrete, type OpcaoDeFrete } from "./frete";
 import { TIPOS_DE_ITEM, type Order, type OrderAccessory, type OrderItem, type Payment, type Status } from "./db/schema";
 import { novoCodigoDePedido, novoToken } from "./ids";
 import { consultarPagamento } from "./mercadopago";
-import { LIMITES_DE_ACESSORIOS, linhasDe } from "./acessorios";
+import { LIMITES_DE_ACESSORIOS, linhasDe, type Linha } from "./acessorios";
 import { calcularPedido, type Tabela } from "./pricing";
 import { HOSTS_DE_IMAGEM } from "./scryfall";
 import { LIMITES } from "./valores";
@@ -55,6 +56,8 @@ export const pedidoSchema = z
     cep: texto(12).optional().default(""),
     endereco: texto(300).optional().default(""),
     observacoes: texto(1000).optional().default(""),
+    /** Serviço do Melhor Envio que a cliente escolheu (o preço é cotado de novo aqui). */
+    freteId: z.number().int().positive().optional(),
     /** Total que a cliente viu na tela, em centavos, para conferir com o preço em vigor. */
     totalEsperado: z.number().int().min(0).optional(),
     /** Campo-isca: gente não preenche, robô costuma preencher. */
@@ -81,7 +84,7 @@ export type PedidoInput = z.infer<typeof pedidoSchema>;
 /** O pedido não pode ser fechado como veio: passou do limite de cartas ou o preço mudou. */
 export class PedidoRecusado extends Error {
   constructor(
-    public motivo: "limite" | "preco" | "acessorio" | "itens",
+    public motivo: "limite" | "preco" | "acessorio" | "itens" | "frete",
     mensagem: string,
   ) {
     super(mensagem);
@@ -93,7 +96,13 @@ export class PedidoRecusado extends Error {
  * e nunca vem do navegador. Se a cliente viu outro total (os valores mudaram
  * enquanto ela montava o pedido), o pedido é recusado para ela conferir.
  */
-export async function criarPedido(input: PedidoInput, tabela: Tabela): Promise<Order> {
+/**
+ * Cota o frete do pedido no Melhor Envio. Devolve null quando o Melhor Envio
+ * não está ligado ou não respondeu: aí vale o frete fixo de Valores.
+ */
+export type CotarFrete = (cep: string, cartas: number, fichas: number, linhas: Linha[], valorCentavos: number) => Promise<OpcaoDeFrete[] | null>;
+
+export async function criarPedido(input: PedidoInput, tabela: Tabela, cotar?: CotarFrete): Promise<Order> {
   const { valores } = tabela;
   // fichas vão de brinde: não contam no preço nem no limite de cartas
   const quantidade = input.itens.reduce((n, i) => n + (i.tipo === "ficha" ? 0 : i.qty), 0);
@@ -110,7 +119,17 @@ export async function criarPedido(input: PedidoInput, tabela: Tabela): Promise<O
   if (linhas.length !== input.acessorios.length) {
     throw new PedidoRecusado("acessorio", "Um acessório que você escolheu não está mais disponível. Confira o pedido e confirme de novo.");
   }
-  const totais = calcularPedido(tabela, quantidade, input.entrega, linhas);
+  // frete: cotado de novo aqui (nunca vem do navegador); a opção escolhida precisa existir
+  let frete: OpcaoDeFrete | null = null;
+  if (input.entrega === "envio" && cotar) {
+    const semFrete = calcularPedido(tabela, quantidade, "retirada", linhas);
+    const opcoes = await cotar(input.cep, quantidade, fichas, linhas, semFrete.total);
+    if (opcoes) {
+      frete = opcoes.find((o) => o.id === input.freteId) ?? null;
+      if (!frete) throw new PedidoRecusado("frete", "Escolha uma das opções de frete para o seu CEP e confirme de novo.");
+    }
+  }
+  const totais = calcularPedido(tabela, quantidade, input.entrega, linhas, frete?.centavos);
   if (input.totalEsperado != null && input.totalEsperado !== totais.total) {
     throw new PedidoRecusado("preco", "Os valores foram atualizados enquanto você montava o pedido. Confira o novo total e confirme de novo.");
   }
@@ -134,6 +153,8 @@ export async function criarPedido(input: PedidoInput, tabela: Tabela): Promise<O
             unitCents: totais.unitario,
             subtotalCents: totais.subtotal,
             shippingCents: totais.frete,
+            shippingService: frete ? descreverFrete(frete) : null,
+            shippingServiceId: frete?.id ?? null,
             totalCents: totais.total,
             accessoriesCents: totais.acessorios,
             discountCents: totais.desconto,
@@ -225,6 +246,44 @@ export async function listarPedidos(filtro: Filtro) {
     .limit(200);
 }
 
+const AGORA = sql`(CURRENT_TIMESTAMP)`;
+
+/**
+ * A cliente avisa que fez o Pix. Só vale para pedido aguardando pagamento; avisar
+ * de novo não muda nada. Devolve true quando o aviso é novo (para avisar o ateliê).
+ */
+export async function avisarPagamento(token: string): Promise<{ pedido: Order; novo: boolean } | null> {
+  const p = await pedidoPorToken(token);
+  if (!p || p.order.status !== "recebido") return null;
+  if (p.order.paymentNotifiedAt) return { pedido: p.order, novo: false };
+  const [atualizado] = await db()
+    .update(orders)
+    .set({ paymentNotifiedAt: AGORA })
+    .where(and(eq(orders.id, p.order.id), eq(orders.status, "recebido")))
+    .returning();
+  return atualizado ? { pedido: atualizado, novo: true } : null;
+}
+
+/** Só pedido sem pagamento (aguardando ou cancelado) pode ser excluído; pago fica no histórico. */
+export const podeExcluir = (status: Status) => status === "recebido" || status === "cancelado";
+
+/**
+ * Exclui o pedido de vez, com as cartas, os acessórios e os registros de
+ * pagamento. Para pedidos de teste ou que nunca foram pagos.
+ */
+export async function excluirPedido(code: string): Promise<void> {
+  const atual = await pedidoPorCodigo(code);
+  if (!atual) throw new Error("Pedido não encontrado");
+  if (!podeExcluir(atual.order.status)) throw new Error("Pedido pago não pode ser excluído; cancele em vez disso.");
+  const id = atual.order.id;
+  await db().transaction(async (tx) => {
+    await tx.delete(payments).where(eq(payments.orderId, id));
+    await tx.delete(orderAccessories).where(eq(orderAccessories.orderId, id));
+    await tx.delete(orderItems).where(eq(orderItems.orderId, id));
+    await tx.delete(orders).where(eq(orders.id, id));
+  });
+}
+
 export async function contarNovos(): Promise<number> {
   const [r] = await db()
     .select({ n: sql<number>`count(*)` })
@@ -232,8 +291,6 @@ export async function contarNovos(): Promise<number> {
     .where(eq(orders.status, "recebido"));
   return Number(r?.n ?? 0);
 }
-
-const AGORA = sql`(CURRENT_TIMESTAMP)`;
 
 /** Mudança de status feita pelo painel. */
 export async function mudarStatus(code: string, status: Status, tracking?: string): Promise<void> {

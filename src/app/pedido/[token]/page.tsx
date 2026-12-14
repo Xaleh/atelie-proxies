@@ -5,12 +5,12 @@ import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
 import type { Status } from "@/lib/db/schema";
 import { ROTULO_DO_COMBO, type Combo } from "@/lib/acessorios";
-import { brl } from "@/lib/format";
+import { brl, dataHora } from "@/lib/format";
 import { mercadoPagoConfigurado } from "@/lib/mercadopago";
 import { conciliarPagamentoMP, pedidoPorToken } from "@/lib/orders";
 import { gerarPixCopiaECola } from "@/lib/pix";
 import { siteUrl } from "@/lib/site";
-import { CopiarBotao, MercadoPagoBotao } from "./Pagamento";
+import { CopiarBotao, JaPagueiBotao, MercadoPagoBotao } from "./Pagamento";
 
 export const metadata: Metadata = { title: "Seu pedido", robots: { index: false, follow: false } };
 
@@ -150,9 +150,10 @@ export default async function PedidoPage({
                     <input id="pix" readOnly value={pix.codigo} className="field-light font-mono text-[13px]" />
                   </div>
                   <CopiarBotao texto={pix.codigo} rotulo="Copiar código" className="btn btn-dark min-h-[50px] text-base" />
+                  <JaPagueiBotao token={order.token} avisadoEm={order.paymentNotifiedAt ? dataHora(order.paymentNotifiedAt + "Z") : null} />
                   <p className="text-[13px] text-paper-muted">
-                    Depois de pagar, não precisa enviar comprovante. O status muda para Pago quando o ateliê
-                    confirma.
+                    Depois de pagar, clique em &quot;Já fiz o Pix&quot; (não precisa enviar comprovante). A produção começa
+                    quando o ateliê confirma o pagamento, na ordem em que os pedidos foram pagos.
                   </p>
                 </div>
               )}
@@ -227,7 +228,7 @@ export default async function PedidoPage({
                 </div>
               )}
               <div className="flex justify-between gap-3">
-                <dt>Frete</dt>
+                <dt>Frete{order.shippingService ? ` · ${order.shippingService}` : ""}</dt>
                 <dd className="font-bold">{order.shippingCents ? brl(order.shippingCents) : "sem frete"}</dd>
               </div>
               <div className="flex justify-between gap-3 border-t border-line pt-3 text-xl font-bold">

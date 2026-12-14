@@ -50,6 +50,20 @@
       "when": 1796671704685,
       "tag": "0006_jittery_captain_cross",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796960938443,
+      "tag": "0007_white_nocturne",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796961998777,
+      "tag": "0008_dry_ricochet",
+      "breakpoints": true
     }
   ]
 }

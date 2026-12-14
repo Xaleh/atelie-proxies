@@ -19,7 +19,7 @@ const dir = mkdtempSync(join(tmpdir(), "pdr-"));
 process.env.TURSO_DATABASE_URL = `file:${join(dir, "teste.db")}`;
 process.env.MERCADOPAGO_ACCESS_TOKEN = "TEST-token";
 
-const { PedidoRecusado, conciliarPagamentoMP, criarPedido, mudarStatus, pedidoPorCodigo, pedidoPorToken, pedidoSchema, listarPedidos } =
+const { PedidoRecusado, avisarPagamento, conciliarPagamentoMP, excluirPedido, criarPedido, mudarStatus, pedidoPorCodigo, pedidoPorToken, pedidoSchema, listarPedidos } =
   await import("@/lib/orders");
 const { salvarValores, valoresDaLoja } = await import("@/lib/valores-servidor");
 const { FotoRecusada, fotoDoProduto, listarProdutos, salvarAcessorios, tabelaDaLoja } = await import("@/lib/acessorios-servidor");
@@ -122,6 +122,54 @@ describe("pedido", () => {
     const demais = pedidoSchema.parse({ ...base, itens: [item(11)] });
     await expect(criarPedido(demais, tabelaCom(valores))).rejects.toBeInstanceOf(PedidoRecusado);
     await expect(criarPedido(demais, tabelaCom(valores))).rejects.toMatchObject({ motivo: "limite" });
+  });
+
+  it("exclui pedido sem pagamento com tudo dele; pedido pago não", async () => {
+    const valores = { faixasDePreco: [{ aPartirDe: 1, centavos: 700 }], freteFixoCentavos: 1500, maxCartasPorPedido: 10 };
+    const teste = await criarPedido(pedidoSchema.parse({ ...base, itens: [item(2)] }), tabelaCom(valores));
+    await excluirPedido(teste.code);
+    expect(await pedidoPorCodigo(teste.code)).toBeNull();
+    const pago = await criarPedido(pedidoSchema.parse({ ...base, itens: [item(1)] }), tabelaCom(valores));
+    await mudarStatus(pago.code, "pago");
+    await expect(excluirPedido(pago.code)).rejects.toThrow(/pago/);
+    expect(await pedidoPorCodigo(pago.code)).not.toBeNull();
+    // cancelado pode
+    await mudarStatus(pago.code, "cancelado");
+    await excluirPedido(pago.code);
+    expect(await pedidoPorCodigo(pago.code)).toBeNull();
+  });
+
+  it("aviso de Pix: só para pedido aguardando pagamento, uma vez só; confirmar põe na fila", async () => {
+    const valores = { faixasDePreco: [{ aPartirDe: 1, centavos: 700 }], freteFixoCentavos: 1500, maxCartasPorPedido: 10 };
+    const order = await criarPedido(pedidoSchema.parse({ ...base, itens: [item(1)] }), tabelaCom(valores));
+    const primeiro = await avisarPagamento(order.token);
+    expect(primeiro?.novo).toBe(true);
+    expect(primeiro?.pedido.paymentNotifiedAt).toBeTruthy();
+    expect((await avisarPagamento(order.token))?.novo).toBe(false);
+    expect(await avisarPagamento("token-que-nao-existe-1234567")).toBeNull();
+    await mudarStatus(order.code, "pago");
+    const pago = await pedidoPorCodigo(order.code);
+    expect([pago?.order.status, Boolean(pago?.order.paidAt)]).toEqual(["pago", true]);
+    // depois de pago, avisar não vale mais
+    expect(await avisarPagamento(order.token)).toBeNull();
+  });
+
+  it("frete do Melhor Envio: cotado de novo no servidor, com a opção escolhida", async () => {
+    const valores = { faixasDePreco: [{ aPartirDe: 1, centavos: 700 }], freteFixoCentavos: 1500, maxCartasPorPedido: 10 };
+    const envio = { ...base, entrega: "envio" as const, cep: "01001-000", endereco: "Praça da Sé, 1, São Paulo SP" };
+    const cotar = async () => [
+      { id: 1, nome: "Correios PAC", centavos: 1990, prazoDias: 9 },
+      { id: 2, nome: "Correios SEDEX", centavos: 2850, prazoDias: 5 },
+    ];
+    const order = await criarPedido(pedidoSchema.parse({ ...envio, itens: [item(2)], freteId: 2, totalEsperado: 1400 + 2850 }), tabelaCom(valores), cotar);
+    expect(order.shippingCents).toBe(2850);
+    expect(order.shippingService).toBe("Correios SEDEX · até 5 dias úteis");
+    expect(order.totalCents).toBe(4250);
+    // sem escolher (ou com um serviço que não cotou mais): pede para escolher
+    await expect(criarPedido(pedidoSchema.parse({ ...envio, itens: [item(2)], freteId: 9 }), tabelaCom(valores), cotar)).rejects.toMatchObject({ motivo: "frete" });
+    // Melhor Envio fora do ar: frete fixo
+    const fixo = await criarPedido(pedidoSchema.parse({ ...envio, itens: [item(2)] }), tabelaCom(valores), async () => null);
+    expect([fixo.shippingCents, fixo.shippingService]).toEqual([1500, null]);
   });
 
   it("leva as fichas de brinde sem cobrar e recusa pedido só de fichas", async () => {
