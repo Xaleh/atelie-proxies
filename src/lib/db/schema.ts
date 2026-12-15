@@ -27,10 +27,15 @@ export const orders = sqliteTable(
     /** Desconto do combo, já em centavos, e qual combo foi (sleeves, deckbox ou completo). */
     discountCents: integer("discount_cents").notNull().default(0),
     combo: text("combo"),
+    /** Frete escolhido no Melhor Envio ("Correios PAC · até 8 dias úteis") e o id do serviço. Null = frete fixo. */
+    shippingService: text("shipping_service"),
+    shippingServiceId: integer("shipping_service_id"),
     paymentMethod: text("payment_method").$type<"pix" | "mercadopago">(),
     tracking: text("tracking"),
     createdAt: text("created_at").notNull().default(sql`(CURRENT_TIMESTAMP)`),
     paidAt: text("paid_at"),
+    /** Quando a cliente avisou pelo site que fez o Pix (o ateliê ainda confere no banco). */
+    paymentNotifiedAt: text("payment_notified_at"),
     shippedAt: text("shipped_at"),
   },
   (t) => [

@@ -32,6 +32,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             <Link href="/admin/valores" className="py-3 hover:text-gold-soft">
               Valores
             </Link>
+            <Link href="/admin/frete" className="py-3 hover:text-gold-soft">
+              Frete
+            </Link>
           </nav>
           <div className="flex items-center gap-4 text-sm text-muted">
             <Link href="/" className="py-3 text-cream hover:text-gold-soft">

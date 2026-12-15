@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useCart } from "@/lib/cart";
 import { brl } from "@/lib/format";
 import { LinhasDeAcessorios } from "@/components/ContaDoPedido";
-import { linhasDe } from "@/lib/acessorios";
+import { linhasDe, type Linha } from "@/lib/acessorios";
+import { cepLimpo, type OpcaoDeFrete } from "@/lib/frete";
 import { calcularPedido, type Entrega, type Tabela } from "@/lib/pricing";
 import { useSituacoes } from "@/lib/traducao/carrinho";
 import { juntarIguais } from "@/lib/itens-do-pedido";
@@ -34,7 +35,21 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
   // Se o ateliê mudar os valores com esta página aberta, o site devolve os novos ao confirmar.
   const [tabela, setTabela] = useState(tabelaInicial);
   const linhas = linhasDe(acessorios, tabela.produtos);
-  const totais = calcularPedido(tabela, quantidade, entrega, linhas);
+  const frete = useFrete(
+    entrega,
+    quantidade,
+    fichas.reduce((n, f) => n + f.qty, 0),
+    linhas,
+  );
+  const totais = calcularPedido(
+    tabela,
+    quantidade,
+    entrega,
+    linhas,
+    frete.escolhida?.centavos,
+  );
+  // com o Melhor Envio ligado, só dá para confirmar depois de escolher o frete
+  const faltaFrete = entrega === "envio" && frete.ligado && !frete.escolhida;
 
   async function enviar(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -55,6 +70,7 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
           observacoes: form.get("observacoes") ?? "",
           site: form.get("site") ?? "",
           totalEsperado: totais.total,
+          freteId: entrega === "envio" ? frete.escolhida?.id : undefined,
           acessorios: linhas.map((l) => ({ id: l.produto.id, qty: l.qty })),
           // cópias separadas no montador com a mesma arte voltam a ser uma linha só
           itens: juntarIguais(itens.map((item) => {
@@ -162,7 +178,7 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
               <label htmlFor="cep" className="label">
                 CEP
               </label>
-              <input id="cep" name="cep" inputMode="numeric" autoComplete="postal-code" placeholder="00000-000" className="field" aria-describedby="erro-cep" aria-invalid={Boolean(erros.cep)} />
+              <input id="cep" name="cep" inputMode="numeric" autoComplete="postal-code" placeholder="00000-000" className="field" aria-describedby="erro-cep" aria-invalid={Boolean(erros.cep)} value={frete.cep} onChange={(e) => frete.setCep(e.target.value)} />
               <Erro id="erro-cep" texto={erros.cep} />
             </div>
             <div className="min-w-0 flex-[3_1_300px]">
@@ -172,6 +188,7 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
               <input id="endereco" name="endereco" autoComplete="street-address" className="field" aria-describedby="erro-endereco" aria-invalid={Boolean(erros.endereco)} />
               <Erro id="erro-endereco" texto={erros.endereco} />
             </div>
+            <OpcoesDeFrete frete={frete} />
           </div>
         )}
 
@@ -214,15 +231,15 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
           )}
           <LinhasDeAcessorios linhas={linhas} totais={totais} />
           <div className="flex justify-between gap-3">
-            <dt>Frete</dt>
-            <dd className="font-bold">{totais.frete ? brl(totais.frete) : "sem frete"}</dd>
+            <dt>Frete{entrega === "envio" && frete.escolhida ? ` · ${frete.escolhida.nome}` : ""}</dt>
+            <dd className="font-bold">{faltaFrete ? "escolha ao lado" : totais.frete ? brl(totais.frete) : "sem frete"}</dd>
           </div>
           <div className="flex justify-between gap-3 border-t border-paper-line pt-3 text-xl font-bold">
             <dt>Total</dt>
             <dd>{brl(totais.total)}</dd>
           </div>
         </dl>
-        <button type="submit" className="btn btn-dark min-h-14 text-[17px]" disabled={enviando || !pronto || verificando}>
+        <button type="submit" className="btn btn-dark min-h-14 text-[17px]" disabled={enviando || !pronto || verificando || faltaFrete}>
           {enviando ? "Registrando…" : "Confirmar pedido"}
         </button>
         <div role="alert" className="min-h-5 text-sm font-semibold text-rust">
@@ -237,5 +254,135 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
         </Link>
       </aside>
     </form>
+  );
+}
+
+type EstadoDoFrete = ReturnType<typeof useFrete>;
+
+/**
+ * Cotação do Melhor Envio para o CEP digitado. Sem o Melhor Envio ligado (ou se
+ * ele não responder), `ligado` fica falso e vale o frete fixo do ateliê.
+ */
+function useFrete(
+  entrega: Entrega,
+  cartas: number,
+  fichas: number,
+  linhas: Linha[],
+) {
+  const [cep, setCep] = useState("");
+  const [opcoes, setOpcoes] = useState<OpcaoDeFrete[]>([]);
+  const [ligado, setLigado] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+  const [cotando, setCotando] = useState(false);
+  const [escolhidaId, setEscolhidaId] = useState<number | null>(null);
+  const limpo = cepLimpo(cep);
+  const acessorios = JSON.stringify(
+    linhas.map((l) => ({ id: l.produto.id, qty: l.qty })),
+  );
+
+  useEffect(() => {
+    if (entrega !== "envio" || !limpo || cartas < 1) return;
+    const controle = new AbortController();
+    const espera = setTimeout(async () => {
+      setCotando(true);
+      setErro(null);
+      try {
+        const res = await fetch("/api/frete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            cep: limpo,
+            cartas,
+            fichas,
+            acessorios: JSON.parse(acessorios),
+          }),
+          signal: controle.signal,
+        });
+        const data = (await res.json()) as {
+          ligado?: boolean;
+          opcoes?: OpcaoDeFrete[];
+          erro?: string;
+          error?: string;
+        };
+        if (!res.ok)
+          throw new Error(data.error ?? "Não consegui cotar o frete.");
+        const lista = data.ligado ? (data.opcoes ?? []) : [];
+        // Melhor Envio fora do ar: vale o frete fixo, como sem o Melhor Envio
+        setLigado(Boolean(data.ligado) && lista.length > 0);
+        setOpcoes(lista);
+        setErro(data.erro ?? null);
+        setEscolhidaId((atual) =>
+          lista.some((o) => o.id === atual) ? atual : (lista[0]?.id ?? null),
+        );
+      } catch (e) {
+        if (!controle.signal.aborted) {
+          setErro((e as Error).message);
+          setLigado(false);
+          setOpcoes([]);
+        }
+      } finally {
+        if (!controle.signal.aborted) setCotando(false);
+      }
+    }, 400);
+    return () => {
+      clearTimeout(espera);
+      controle.abort();
+    };
+  }, [entrega, limpo, cartas, fichas, acessorios]);
+
+  const visiveis = limpo ? opcoes : [];
+  return {
+    cep,
+    setCep,
+    cotando: Boolean(limpo) && cotando,
+    ligado: Boolean(limpo) && ligado,
+    erro: limpo ? erro : null,
+    opcoes: visiveis,
+    escolhida: visiveis.find((o) => o.id === escolhidaId) ?? null,
+    escolher: setEscolhidaId,
+  };
+}
+
+function OpcoesDeFrete({ frete }: { frete: EstadoDoFrete }) {
+  if (!frete.cotando && !frete.opcoes.length && !frete.erro) return null;
+  return (
+    <fieldset className="w-full" aria-busy={frete.cotando}>
+      <legend className="label">Frete</legend>
+      {frete.cotando && (
+        <p className="text-sm text-muted">Calculando o frete para o seu CEP…</p>
+      )}
+      {!frete.cotando && frete.erro && !frete.opcoes.length && (
+        <p className="text-sm text-muted">
+          Não consegui calcular o frete agora ({frete.erro}). Vale o frete
+          padrão do ateliê.
+        </p>
+      )}
+      {!frete.cotando && frete.opcoes.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {frete.opcoes.map((o) => (
+            <label
+              key={o.id}
+              className={`flex min-h-[46px] cursor-pointer items-center gap-3 rounded-[10px] border-[1.5px] px-3.5 py-2 ${frete.escolhida?.id === o.id ? "border-gold" : "border-edge"}`}
+            >
+              <input
+                type="radio"
+                name="frete"
+                checked={frete.escolhida?.id === o.id}
+                onChange={() => frete.escolher(o.id)}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="font-semibold">{o.nome}</span>
+                {o.prazoDias && (
+                  <span className="block text-[13px] text-muted">
+                    Chega em até {o.prazoDias} dias úteis, contando a produção
+                  </span>
+                )}
+              </span>
+              <span className="font-bold">{brl(o.centavos)}</span>
+            </label>
+          ))}
+        </div>
+      )}
+    </fieldset>
   );
 }

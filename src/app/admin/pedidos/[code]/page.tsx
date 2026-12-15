@@ -4,11 +4,12 @@ import { notFound } from "next/navigation";
 import { atualizarStatus } from "@/app/admin/actions";
 import { CopiarBotao } from "@/app/pedido/[token]/Pagamento";
 import { AdminShell } from "@/components/AdminShell";
+import { ExcluirPedido } from "@/components/ExcluirPedido";
 import { StatusPill } from "@/components/StatusPill";
 import type { Status } from "@/lib/db/schema";
 import { NOME_DO_TIPO, ROTULO_DO_COMBO, type Combo } from "@/lib/acessorios";
 import { brl, dataHora } from "@/lib/format";
-import { pedidoPorCodigo } from "@/lib/orders";
+import { pedidoPorCodigo, podeExcluir } from "@/lib/orders";
 import { folhas } from "@/lib/pricing";
 import { exigirAdmin } from "@/lib/session";
 import { siteUrl } from "@/lib/site";
@@ -146,7 +147,10 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
               </p>
             )}
             <p className="flex justify-between gap-3">
-              <span className="text-muted">Frete</span>
+              <span className="text-muted">
+                Frete
+                {order.shippingService ? ` · ${order.shippingService}` : ""}
+              </span>
               <span>{brl(order.shippingCents)}</span>
             </p>
             <p className="flex justify-between gap-3 text-lg font-bold">
@@ -164,6 +168,9 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
 
           <div className="panel flex flex-col gap-2.5 p-5">
             <h2 className="text-[15px] font-bold">Andamento</h2>
+            {order.status === "recebido" && order.paymentNotifiedAt && (
+              <p className="text-sm font-semibold text-gold">A cliente avisou que fez o Pix em {dataHora(order.paymentNotifiedAt + "Z")}. Confira no banco.</p>
+            )}
             {order.status === "recebido" && <Acao code={order.code} status="pago" rotulo="Marcar como pago (Pix conferido)" destaque />}
             {order.status === "pago" && <Acao code={order.code} status="producao" rotulo="Iniciar produção" destaque />}
             {(order.status === "pago" || order.status === "producao") && (
@@ -191,6 +198,11 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
               <Acao code={order.code} status="cancelado" rotulo="Cancelar pedido" />
             )}
             {order.status === "cancelado" && <Acao code={order.code} status="recebido" rotulo="Reabrir pedido" />}
+            {podeExcluir(order.status) ? (
+              <ExcluirPedido code={order.code} />
+            ) : (
+              <p className="text-[13px] text-muted">Pedido pago não pode ser excluído: fica no histórico. Se precisar, cancele.</p>
+            )}
           </div>
         </aside>
       </div>

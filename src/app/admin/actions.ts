@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { STATUS, type Status } from "@/lib/db/schema";
-import { mudarStatus } from "@/lib/orders";
+import { excluirPedido, mudarStatus } from "@/lib/orders";
 import { abrirSessao, exigirAdmin, fecharSessao, painelConfigurado, senhaCorreta } from "@/lib/session";
 
 export async function entrar(_anterior: string | null, form: FormData): Promise<string | null> {
@@ -28,4 +28,12 @@ export async function atualizarStatus(form: FormData): Promise<void> {
   await mudarStatus(code, status, String(form.get("tracking") ?? ""));
   revalidatePath("/admin");
   revalidatePath(`/admin/pedidos/${code}`);
+}
+
+export async function excluir(form: FormData): Promise<void> {
+  await exigirAdmin();
+  const code = String(form.get("code") ?? "");
+  await excluirPedido(code);
+  revalidatePath("/admin");
+  redirect(`/admin?excluido=${encodeURIComponent(code)}`);
 }

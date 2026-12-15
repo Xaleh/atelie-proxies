@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "Produção", robots: { index: false,
 export default async function ProducaoPage({
   searchParams,
 }: {
-  searchParams: Promise<{ pedidos?: string | string[] }>;
+  searchParams: Promise<{ pedidos?: string | string[]; naoPagos?: string }>;
 }) {
   await exigirAdmin();
   const sp = await searchParams;
@@ -20,10 +20,17 @@ export default async function ProducaoPage({
 
   const pedidos: PedidoDoLote[] = [];
   const naoEncontrados: string[] = [];
+  // a produção só começa com o pagamento confirmado (a menos que o ateliê decida abrir assim mesmo)
+  const incluirNaoPagos = sp.naoPagos === "1";
+  const naoPagos: string[] = [];
   for (const code of codigos) {
     const p = await pedidoPorCodigo(code);
     if (!p) {
       naoEncontrados.push(code);
+      continue;
+    }
+    if (p.order.status === "recebido" && !incluirNaoPagos) {
+      naoPagos.push(code);
       continue;
     }
     pedidos.push({
@@ -51,6 +58,24 @@ export default async function ProducaoPage({
       {naoEncontrados.length > 0 && (
         <p role="alert" className="panel border-gold p-4">
           Não encontrei {naoEncontrados.length === 1 ? "o pedido" : "os pedidos"} {naoEncontrados.join(", ")}.
+        </p>
+      )}
+      {naoPagos.length > 0 && (
+        <p
+          role="alert"
+          className="panel flex flex-wrap items-center gap-3 border-gold p-4"
+        >
+          <span className="flex-1">
+            {naoPagos.length === 1 ? "O pedido" : "Os pedidos"}{" "}
+            {naoPagos.join(", ")} {naoPagos.length === 1 ? "ficou" : "ficaram"}{" "}
+            de fora: o pagamento ainda não foi confirmado.
+          </span>
+          <Link
+            href={`/admin/producao?${new URLSearchParams([...codigos.map((c) => ["pedidos", c] as [string, string]), ["naoPagos", "1"]])}`}
+            className="py-2 font-semibold underline hover:text-gold-soft"
+          >
+            Abrir mesmo assim
+          </Link>
         </p>
       )}
       <Producao pedidos={pedidos} />
