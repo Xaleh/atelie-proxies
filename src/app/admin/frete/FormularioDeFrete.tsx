@@ -3,12 +3,15 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { brl } from "@/lib/format";
+import { UFS } from "@/lib/cpf";
 import {
   configDeFreteSchema,
+  faltasNoRemetente,
   type ConfigDeFrete,
   type Embalagem,
   type OpcaoDeFrete,
   type Pacote,
+  type Remetente,
 } from "@/lib/frete";
 
 type Texto<T> = { [K in keyof T]: string };
@@ -21,10 +24,12 @@ function ler(
   porAcessorio: string,
   dias: string,
   servicos: number[],
+  remetente: Remetente,
 ) {
   const config = {
     cepOrigem: cep.replace(/\D/g, ""),
     embalagens: linhas.map((l) => ({
+      nome: l.nome,
       ateCartas: numero(l.ateCartas),
       alturaCm: numero(l.alturaCm),
       larguraCm: numero(l.larguraCm),
@@ -35,6 +40,7 @@ function ler(
     pesoPorAcessorioGramas: numero(porAcessorio),
     diasDeProducao: numero(dias),
     servicos,
+    remetente,
   };
   const lido = configDeFreteSchema.safeParse(config);
   return lido.success
@@ -43,6 +49,7 @@ function ler(
 }
 
 const paraTexto = (e: Embalagem): Texto<Embalagem> => ({
+  nome: e.nome,
   ateCartas: String(e.ateCartas),
   alturaCm: String(e.alturaCm),
   larguraCm: String(e.larguraCm),
@@ -51,6 +58,7 @@ const paraTexto = (e: Embalagem): Texto<Embalagem> => ({
 });
 
 const COLUNAS: Array<[keyof Embalagem, string]> = [
+  ["nome", "Categoria"],
   ["ateCartas", "Até quantas cartas"],
   ["alturaCm", "Altura (cm)"],
   ["larguraCm", "Largura (cm)"],
@@ -80,6 +88,12 @@ export function FormularioDeFrete({
   );
   const [dias, setDias] = useState(String(iniciais.diasDeProducao));
   const [servicos, setServicos] = useState<number[]>(iniciais.servicos);
+  const [remetente, setRemetente] = useState<Remetente>(iniciais.remetente);
+  const mudarRemetente = (campo: keyof Remetente, v: string) => {
+    setRemetente((r) => ({ ...r, [campo]: v }));
+    setStatus(null);
+  };
+  const faltas = faltasNoRemetente(remetente);
   const [status, setStatus] = useState<{ ok: boolean; texto: string } | null>(
     null,
   );
@@ -92,7 +106,7 @@ export function FormularioDeFrete({
   } | null>(null);
   const [testando, setTestando] = useState(false);
 
-  const lido = ler(cep, linhas, porCarta, porAcessorio, dias, servicos);
+  const lido = ler(cep, linhas, porCarta, porAcessorio, dias, servicos, remetente);
   const config = lido.config ?? null;
 
   async function salvar(e: React.FormEvent) {
@@ -226,7 +240,7 @@ export function FormularioDeFrete({
                       <input
                         aria-label={`${rotulo}, embalagem ${i + 1}`}
                         className="field"
-                        inputMode="decimal"
+                        inputMode={campo === "nome" ? "text" : "decimal"}
                         value={l[campo]}
                         onChange={(e) => mudarLinha(i, campo, e.target.value)}
                       />
@@ -382,6 +396,55 @@ export function FormularioDeFrete({
             {servicos.length} serviço(s) marcado(s). Salve para valer.
           </p>
         )}
+      </section>
+
+      <section className="panel flex flex-col gap-4 p-5">
+        <h2 className="font-display text-2xl font-bold uppercase tracking-wide">Remetente da etiqueta</h2>
+        <p className="text-sm text-muted">
+          Vai como remetente quando você manda um pedido para o carrinho do Melhor Envio. O CEP é o de origem, lá em cima.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {(
+            [
+              ["nome", "Nome ou razão social", "name"],
+              ["documento", "CPF ou CNPJ", "off"],
+              ["telefone", "Telefone com DDD", "tel"],
+              ["email", "E-mail", "email"],
+              ["rua", "Rua", "address-line1"],
+              ["numero", "Número", "off"],
+              ["complemento", "Complemento", "address-line2"],
+              ["bairro", "Bairro", "off"],
+              ["cidade", "Cidade", "address-level2"],
+            ] as Array<[keyof Remetente, string, string]>
+          ).map(([campo, rotulo, auto]) => (
+            <div key={campo}>
+              <label htmlFor={`rem-${campo}`} className="label">
+                {rotulo}
+              </label>
+              <input
+                id={`rem-${campo}`}
+                className="field"
+                autoComplete={auto}
+                value={remetente[campo]}
+                onChange={(e) => mudarRemetente(campo, e.target.value)}
+              />
+            </div>
+          ))}
+          <div>
+            <label htmlFor="rem-uf" className="label">
+              Estado
+            </label>
+            <select id="rem-uf" className="field" value={remetente.uf} onChange={(e) => mudarRemetente("uf", e.target.value)}>
+              <option value="">Escolha</option>
+              {UFS.map((uf) => (
+                <option key={uf}>{uf}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <p className={`text-sm ${faltas.length ? "text-gold-soft" : "text-muted"}`}>
+          {faltas.length ? `Para mandar pedidos ao Melhor Envio, falta: ${faltas.join(", ")}.` : "Remetente completo."}
+        </p>
       </section>
 
       <div className="flex flex-wrap items-center gap-4">
