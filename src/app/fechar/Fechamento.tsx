@@ -7,12 +7,13 @@ import { useCart } from "@/lib/cart";
 import { brl } from "@/lib/format";
 import { LinhasDeAcessorios } from "@/components/ContaDoPedido";
 import { linhasDe, type Linha } from "@/lib/acessorios";
+import { UFS } from "@/lib/cpf";
 import { cepLimpo, type OpcaoDeFrete } from "@/lib/frete";
 import { calcularPedido, type Entrega, type Tabela } from "@/lib/pricing";
 import { useSituacoes } from "@/lib/traducao/carrinho";
 import { juntarIguais } from "@/lib/itens-do-pedido";
 
-type Erros = Partial<Record<"nome" | "contato" | "cep" | "endereco" | "itens" | "pedido", string>>;
+type Erros = Partial<Record<"nome" | "contato" | "cep" | "endereco" | "cpf" | "rua" | "numero" | "bairro" | "cidade" | "uf" | "itens" | "pedido", string>>;
 
 function Erro({ id, texto }: { id: string; texto?: string }) {
   if (!texto) return null;
@@ -66,7 +67,13 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
           contato: form.get("contato"),
           entrega,
           cep: form.get("cep") ?? "",
-          endereco: form.get("endereco") ?? "",
+          cpf: form.get("cpf") ?? "",
+          rua: form.get("rua") ?? "",
+          numero: form.get("numero") ?? "",
+          complemento: form.get("complemento") ?? "",
+          bairro: form.get("bairro") ?? "",
+          cidade: form.get("cidade") ?? "",
+          uf: form.get("uf") ?? "",
           observacoes: form.get("observacoes") ?? "",
           site: form.get("site") ?? "",
           totalEsperado: totais.total,
@@ -181,13 +188,7 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
               <input id="cep" name="cep" inputMode="numeric" autoComplete="postal-code" placeholder="00000-000" className="field" aria-describedby="erro-cep" aria-invalid={Boolean(erros.cep)} value={frete.cep} onChange={(e) => frete.setCep(e.target.value)} />
               <Erro id="erro-cep" texto={erros.cep} />
             </div>
-            <div className="min-w-0 flex-[3_1_300px]">
-              <label htmlFor="endereco" className="label">
-                Endereço, número, complemento, cidade e estado
-              </label>
-              <input id="endereco" name="endereco" autoComplete="street-address" className="field" aria-describedby="erro-endereco" aria-invalid={Boolean(erros.endereco)} />
-              <Erro id="erro-endereco" texto={erros.endereco} />
-            </div>
+            <EnderecoSeparado cep={frete.cep} erros={erros} />
             <OpcoesDeFrete frete={frete} />
           </div>
         )}
@@ -384,5 +385,111 @@ function OpcoesDeFrete({ frete }: { frete: EstadoDoFrete }) {
         </div>
       )}
     </fieldset>
+  );
+}
+
+type Endereco = { rua: string; bairro: string; cidade: string; uf: string };
+
+/**
+ * Endereço em campos separados e CPF: o Melhor Envio precisa assim para a
+ * etiqueta. Com o CEP completo, rua, bairro, cidade e estado vêm do ViaCEP
+ * (a cliente só confere e põe o número).
+ */
+function EnderecoSeparado({ cep, erros }: { cep: string; erros: Erros }) {
+  const [end, setEnd] = useState<Endereco>({ rua: "", bairro: "", cidade: "", uf: "" });
+  const [buscando, setBuscando] = useState(false);
+  const limpo = cepLimpo(cep);
+  useEffect(() => {
+    if (!limpo) return;
+    const controle = new AbortController();
+    const espera = setTimeout(async () => {
+      setBuscando(true);
+      try {
+        const res = await fetch(`https://viacep.com.br/ws/${limpo}/json/`, { signal: controle.signal });
+        const d = (await res.json()) as { erro?: boolean; logradouro?: string; bairro?: string; localidade?: string; uf?: string };
+        if (d.erro) return;
+        // o que o CEP trouxe substitui só o que a cliente não digitou por conta própria
+        setEnd((atual) => ({
+          rua: d.logradouro || atual.rua,
+          bairro: d.bairro || atual.bairro,
+          cidade: d.localidade || atual.cidade,
+          uf: d.uf || atual.uf,
+        }));
+      } catch {
+        // sem o ViaCEP, a cliente preenche à mão
+      } finally {
+        if (!controle.signal.aborted) setBuscando(false);
+      }
+    }, 300);
+    return () => {
+      clearTimeout(espera);
+      controle.abort();
+    };
+  }, [limpo]);
+  const campo = (nome: keyof Endereco) => ({
+    id: nome,
+    name: nome,
+    value: end[nome],
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setEnd((a) => ({ ...a, [nome]: e.target.value })),
+    className: "field",
+    "aria-describedby": `erro-${nome}`,
+    "aria-invalid": Boolean(erros[nome]),
+  });
+  return (
+    <>
+      <div className="min-w-0 flex-[2_1_220px]">
+        <label htmlFor="rua" className="label">
+          Rua {buscando && <span className="font-normal text-muted">· buscando pelo CEP…</span>}
+        </label>
+        <input {...campo("rua")} autoComplete="address-line1" />
+        <Erro id="erro-rua" texto={erros.rua} />
+      </div>
+      <div className="min-w-0 flex-[1_1_100px]">
+        <label htmlFor="numero" className="label">
+          Número
+        </label>
+        <input id="numero" name="numero" className="field" inputMode="numeric" aria-describedby="erro-numero" aria-invalid={Boolean(erros.numero)} />
+        <Erro id="erro-numero" texto={erros.numero} />
+      </div>
+      <div className="min-w-0 flex-[1_1_160px]">
+        <label htmlFor="complemento" className="label">
+          Complemento <span className="font-normal text-muted">(opcional)</span>
+        </label>
+        <input id="complemento" name="complemento" className="field" autoComplete="address-line2" />
+      </div>
+      <div className="min-w-0 flex-[1_1_160px]">
+        <label htmlFor="bairro" className="label">
+          Bairro
+        </label>
+        <input {...campo("bairro")} />
+        <Erro id="erro-bairro" texto={erros.bairro} />
+      </div>
+      <div className="min-w-0 flex-[2_1_180px]">
+        <label htmlFor="cidade" className="label">
+          Cidade
+        </label>
+        <input {...campo("cidade")} autoComplete="address-level2" />
+        <Erro id="erro-cidade" texto={erros.cidade} />
+      </div>
+      <div className="min-w-0 flex-[1_1_100px]">
+        <label htmlFor="uf" className="label">
+          Estado
+        </label>
+        <select {...campo("uf")} autoComplete="address-level1">
+          <option value="">UF</option>
+          {UFS.map((uf) => (
+            <option key={uf}>{uf}</option>
+          ))}
+        </select>
+        <Erro id="erro-uf" texto={erros.uf} />
+      </div>
+      <div className="min-w-0 flex-[1_1_180px]">
+        <label htmlFor="cpf" className="label">
+          CPF <span className="font-normal text-muted">(vai na etiqueta do envio)</span>
+        </label>
+        <input id="cpf" name="cpf" className="field" inputMode="numeric" placeholder="000.000.000-00" aria-describedby="erro-cpf" aria-invalid={Boolean(erros.cpf)} />
+        <Erro id="erro-cpf" texto={erros.cpf} />
+      </div>
+    </>
   );
 }

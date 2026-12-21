@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { loja } from "@/config/loja";
 import { db, schema } from "./db";
+import { UFS, cpfValido } from "./cpf";
 import { descreverFrete, type OpcaoDeFrete } from "./frete";
 import { TIPOS_DE_ITEM, type Order, type OrderAccessory, type OrderItem, type Payment, type Status } from "./db/schema";
 import { novoCodigoDePedido, novoToken } from "./ids";
@@ -54,7 +55,16 @@ export const pedidoSchema = z
     contato: texto(160).min(5, "Informe um e-mail ou telefone"),
     entrega: z.enum(["envio", "retirada"]),
     cep: texto(12).optional().default(""),
+    /** Endereço em uma linha (pedidos de antes dos campos separados); hoje é montado das partes. */
     endereco: texto(300).optional().default(""),
+    /** CPF e endereço separado: o Melhor Envio exige assim para preencher a etiqueta. */
+    cpf: texto(20).optional().default(""),
+    rua: texto(160).optional().default(""),
+    numero: texto(20).optional().default(""),
+    complemento: texto(80).optional().default(""),
+    bairro: texto(80).optional().default(""),
+    cidade: texto(80).optional().default(""),
+    uf: texto(2).optional().default(""),
     observacoes: texto(1000).optional().default(""),
     /** Serviço do Melhor Envio que a cliente escolheu (o preço é cotado de novo aqui). */
     freteId: z.number().int().positive().optional(),
@@ -75,11 +85,24 @@ export const pedidoSchema = z
   .superRefine((p, ctx) => {
     if (p.entrega === "envio") {
       if (!/^\d{5}-?\d{3}$/.test(p.cep)) ctx.addIssue({ code: "custom", path: ["cep"], message: "Informe um CEP válido" });
-      if (p.endereco.length < 8) ctx.addIssue({ code: "custom", path: ["endereco"], message: "Informe o endereço completo" });
+      // endereço em uma linha só vale para quem ainda está com a página antiga aberta
+      if (!p.rua && p.endereco.length >= 8) return;
+      if (!cpfValido(p.cpf)) ctx.addIssue({ code: "custom", path: ["cpf"], message: "Informe um CPF válido (vai na etiqueta do envio)" });
+      if (p.rua.length < 3) ctx.addIssue({ code: "custom", path: ["rua"], message: "Informe a rua" });
+      if (!p.numero) ctx.addIssue({ code: "custom", path: ["numero"], message: "Informe o número (ou S/N)" });
+      if (p.bairro.length < 2) ctx.addIssue({ code: "custom", path: ["bairro"], message: "Informe o bairro" });
+      if (p.cidade.length < 2) ctx.addIssue({ code: "custom", path: ["cidade"], message: "Informe a cidade" });
+      if (!(UFS as readonly string[]).includes(p.uf.toUpperCase())) ctx.addIssue({ code: "custom", path: ["uf"], message: "Escolha o estado" });
     }
   });
 
 export type PedidoInput = z.infer<typeof pedidoSchema>;
+
+/** "Rua X, 10, apto 2 – Centro, Belo Horizonte/MG" (ou o endereço em uma linha dos pedidos antigos). */
+export function enderecoEmUmaLinha(p: Pick<PedidoInput, "endereco" | "rua" | "numero" | "complemento" | "bairro" | "cidade" | "uf">): string {
+  if (!p.rua) return p.endereco;
+  return `${[p.rua, p.numero, p.complemento].filter(Boolean).join(", ")} – ${p.bairro}, ${p.cidade}/${p.uf.toUpperCase()}`;
+}
 
 /** O pedido não pode ser fechado como veio: passou do limite de cartas ou o preço mudou. */
 export class PedidoRecusado extends Error {
@@ -147,7 +170,18 @@ export async function criarPedido(input: PedidoInput, tabela: Tabela, cotar?: Co
             customerContact: input.contato,
             delivery: input.entrega,
             cep: input.entrega === "envio" ? input.cep : null,
-            address: input.entrega === "envio" ? input.endereco : null,
+            address: input.entrega === "envio" ? enderecoEmUmaLinha(input) : null,
+            ...(input.entrega === "envio" && input.rua
+              ? {
+                  customerDocument: cpfValido(input.cpf),
+                  addrStreet: input.rua,
+                  addrNumber: input.numero,
+                  addrComplement: input.complemento || null,
+                  addrDistrict: input.bairro,
+                  addrCity: input.cidade,
+                  addrState: input.uf.toUpperCase(),
+                }
+              : {}),
             notes: input.observacoes || null,
             quantity: quantidade,
             unitCents: totais.unitario,

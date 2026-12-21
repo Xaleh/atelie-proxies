@@ -5,10 +5,14 @@ import { atualizarStatus } from "@/app/admin/actions";
 import { CopiarBotao } from "@/app/pedido/[token]/Pagamento";
 import { AdminShell } from "@/components/AdminShell";
 import { ExcluirPedido } from "@/components/ExcluirPedido";
+import { MandarAoMelhorEnvio } from "@/components/MandarAoMelhorEnvio";
 import { StatusPill } from "@/components/StatusPill";
 import type { Status } from "@/lib/db/schema";
 import { NOME_DO_TIPO, ROTULO_DO_COMBO, type Combo } from "@/lib/acessorios";
 import { brl, dataHora } from "@/lib/format";
+import { cpfFormatado } from "@/lib/cpf";
+import { embalagemDoPedido } from "@/lib/frete";
+import { configDeFrete, melhorEnvioLigado } from "@/lib/frete-servidor";
 import { pedidoPorCodigo, podeExcluir } from "@/lib/orders";
 import { folhas } from "@/lib/pricing";
 import { exigirAdmin } from "@/lib/session";
@@ -40,6 +44,9 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
   // Lista em texto, uma carta por linha, para colar em outra ferramenta se precisar.
   const lista = items.map((i) => `${i.quantity} ${i.name}${i.kind === "ficha" ? " (ficha)" : ""}`).join("\n");
   const linkCliente = `${siteUrl()}/pedido/${order.token}`;
+  // categoria do pacote (Singles, Decks, Packs) pela quantidade de cartas, fichas incluídas
+  const cartasNoPacote = order.quantity + nFichas;
+  const categoria = embalagemDoPedido((await configDeFrete()).config, cartasNoPacote);
 
   return (
     <AdminShell>
@@ -123,6 +130,35 @@ export default async function PedidoAdminPage({ params }: { params: Promise<{ co
             {order.notes && <p className="border-t border-line pt-2 text-muted">Observações: {order.notes}</p>}
             <CopiarBotao texto={linkCliente} rotulo="Copiar link da cliente" className="btn btn-ghost mt-1" />
           </div>
+
+          {order.delivery === "envio" && (
+            <div className="panel flex flex-col gap-2 p-5">
+              <h2 className="text-[15px] font-bold">Etiqueta no Melhor Envio</h2>
+              <p>
+                Pacote <strong>{categoria.nome || "padrão"}</strong>
+                <span className="text-muted">
+                  {" "}
+                  · {categoria.comprimentoCm} × {categoria.larguraCm} × {categoria.alturaCm} cm · {cartasNoPacote} cartas
+                </span>
+              </p>
+              {order.shippingService && <p className="text-muted">Frete escolhido: {order.shippingService}</p>}
+              {order.addrStreet ? (
+                <p className="text-muted">
+                  CPF {order.customerDocument ? cpfFormatado(order.customerDocument) : "—"} · {order.addrStreet}, {order.addrNumber}
+                  {order.addrComplement ? `, ${order.addrComplement}` : ""} – {order.addrDistrict}, {order.addrCity}/{order.addrState}
+                </p>
+              ) : (
+                <p className="text-sm text-muted">Pedido de antes do endereço em campos separados: preencha o envio direto no Melhor Envio.</p>
+              )}
+              {!melhorEnvioLigado() ? (
+                <p className="text-sm text-muted">O token do Melhor Envio ainda não foi cadastrado no Netlify.</p>
+              ) : order.status === "recebido" || order.status === "cancelado" ? (
+                <p className="text-sm text-muted">Depois que o pagamento for confirmado, aparece aqui o botão para mandar ao Melhor Envio.</p>
+              ) : (
+                <MandarAoMelhorEnvio code={order.code} enviadoEm={order.meSentAt ? dataHora(order.meSentAt + "Z") : null} />
+              )}
+            </div>
+          )}
 
           <div className="panel flex flex-col gap-2 p-5">
             <h2 className="text-[15px] font-bold">Valores</h2>

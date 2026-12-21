@@ -15,7 +15,19 @@ export const orders = sqliteTable(
     customerContact: text("customer_contact").notNull(),
     delivery: text("delivery").$type<"envio" | "retirada">().notNull(),
     cep: text("cep"),
+    /** Endereço em uma linha, para mostrar; as partes abaixo vão para a etiqueta do Melhor Envio. */
     address: text("address"),
+    /** CPF da cliente (só números), exigido pelo Melhor Envio para a etiqueta. */
+    customerDocument: text("customer_document"),
+    addrStreet: text("addr_street"),
+    addrNumber: text("addr_number"),
+    addrComplement: text("addr_complement"),
+    addrDistrict: text("addr_district"),
+    addrCity: text("addr_city"),
+    addrState: text("addr_state"),
+    /** Id do envio no carrinho do Melhor Envio, depois que o ateliê mandou o pedido para lá. */
+    meCartId: text("me_cart_id"),
+    meSentAt: text("me_sent_at"),
     notes: text("notes"),
     quantity: integer("quantity").notNull(),
     unitCents: integer("unit_cents").notNull(),
