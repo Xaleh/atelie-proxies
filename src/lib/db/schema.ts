@@ -12,7 +12,11 @@ export const orders = sqliteTable(
     token: text("token").notNull(),
     status: text("status").$type<Status>().notNull().default("recebido"),
     customerName: text("customer_name").notNull(),
+    /** E-mail e telefone em uma linha, para mostrar; separados abaixo, para a etiqueta. */
     customerContact: text("customer_contact").notNull(),
+    customerEmail: text("customer_email"),
+    /** Só números, com DDD. */
+    customerPhone: text("customer_phone"),
     delivery: text("delivery").$type<"envio" | "retirada">().notNull(),
     cep: text("cep"),
     /** Endereço em uma linha, para mostrar; as partes abaixo vão para a etiqueta do Melhor Envio. */
