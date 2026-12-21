@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { emailValido, telefoneValido } from "./contato";
 import { cpfValido } from "./cpf";
 import { db, schema } from "./db";
 import { faltasNoRemetente, pacoteDoPedido, type ConfigDeFrete } from "./frete";
@@ -46,8 +47,9 @@ export function montarEnvio(p: PedidoCompleto, config: ConfigDeFrete, servicoPad
 
   const r = config.remetente;
   const docRemetente = soNumeros(r.documento);
-  const contato = order.customerContact.trim();
-  const ehEmail = contato.includes("@");
+  // pedidos de antes do e-mail e telefone separados: aproveita o contato, se for um dos dois
+  const email = order.customerEmail ?? emailValido(order.customerContact);
+  const telefone = order.customerPhone ?? telefoneValido(order.customerContact);
   return {
     service: servico,
     from: {
@@ -66,7 +68,8 @@ export function montarEnvio(p: PedidoCompleto, config: ConfigDeFrete, servicoPad
     },
     to: {
       name: order.customerName,
-      ...(ehEmail ? { email: contato } : { phone: soNumeros(contato) }),
+      ...(email ? { email } : {}),
+      ...(telefone ? { phone: telefone } : {}),
       document: cpf,
       address: order.addrStreet,
       complement: order.addrComplement ?? "",

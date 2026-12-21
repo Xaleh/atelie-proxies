@@ -8,12 +8,13 @@ import { brl } from "@/lib/format";
 import { LinhasDeAcessorios } from "@/components/ContaDoPedido";
 import { linhasDe, type Linha } from "@/lib/acessorios";
 import { UFS } from "@/lib/cpf";
+import { ENDERECO_INICIAL, comecarBusca, digitar, receberDoCep, type Endereco } from "@/lib/endereco";
 import { cepLimpo, type OpcaoDeFrete } from "@/lib/frete";
 import { calcularPedido, type Entrega, type Tabela } from "@/lib/pricing";
 import { useSituacoes } from "@/lib/traducao/carrinho";
 import { juntarIguais } from "@/lib/itens-do-pedido";
 
-type Erros = Partial<Record<"nome" | "contato" | "cep" | "endereco" | "cpf" | "rua" | "numero" | "bairro" | "cidade" | "uf" | "itens" | "pedido", string>>;
+type Erros = Partial<Record<"nome" | "email" | "telefone" | "cep" | "endereco" | "cpf" | "rua" | "numero" | "bairro" | "cidade" | "uf" | "itens" | "pedido", string>>;
 
 function Erro({ id, texto }: { id: string; texto?: string }) {
   if (!texto) return null;
@@ -64,7 +65,8 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           nome: form.get("nome"),
-          contato: form.get("contato"),
+          email: form.get("email") ?? "",
+          telefone: form.get("telefone") ?? "",
           entrega,
           cep: form.get("cep") ?? "",
           cpf: form.get("cpf") ?? "",
@@ -154,12 +156,20 @@ export function Fechamento({ tabela: tabelaInicial }: { tabela: Tabela }) {
             <Erro id="erro-nome" texto={erros.nome} />
           </div>
           <div className="min-w-0 flex-[1_1_240px]">
-            <label htmlFor="contato" className="label">
-              E-mail ou telefone
+            <label htmlFor="email" className="label">
+              E-mail
             </label>
-            <input id="contato" name="contato" required className="field" aria-describedby="erro-contato" aria-invalid={Boolean(erros.contato)} />
-            <Erro id="erro-contato" texto={erros.contato} />
+            <input id="email" name="email" type="email" autoComplete="email" className="field" aria-describedby="erro-email" aria-invalid={Boolean(erros.email)} />
+            <Erro id="erro-email" texto={erros.email} />
           </div>
+          <div className="min-w-0 flex-[1_1_180px]">
+            <label htmlFor="telefone" className="label">
+              Telefone com DDD
+            </label>
+            <input id="telefone" name="telefone" type="tel" autoComplete="tel-national" placeholder="(00) 00000-0000" className="field" aria-describedby="erro-telefone" aria-invalid={Boolean(erros.telefone)} />
+            <Erro id="erro-telefone" texto={erros.telefone} />
+          </div>
+          {entrega === "retirada" && <p className="w-full text-[13px] text-muted">Na retirada, basta o e-mail ou o telefone.</p>}
         </div>
 
         <fieldset>
@@ -388,33 +398,27 @@ function OpcoesDeFrete({ frete }: { frete: EstadoDoFrete }) {
   );
 }
 
-type Endereco = { rua: string; bairro: string; cidade: string; uf: string };
-
 /**
  * Endereço em campos separados e CPF: o Melhor Envio precisa assim para a
  * etiqueta. Com o CEP completo, rua, bairro, cidade e estado vêm do ViaCEP
- * (a cliente só confere e põe o número).
+ * (a cliente só confere e põe o número). Trocar o CEP tira o que veio do anterior.
  */
 function EnderecoSeparado({ cep, erros }: { cep: string; erros: Erros }) {
-  const [end, setEnd] = useState<Endereco>({ rua: "", bairro: "", cidade: "", uf: "" });
+  const [end, setEnd] = useState(ENDERECO_INICIAL);
   const [buscando, setBuscando] = useState(false);
   const limpo = cepLimpo(cep);
   useEffect(() => {
     if (!limpo) return;
     const controle = new AbortController();
     const espera = setTimeout(async () => {
+      setEnd(comecarBusca);
       setBuscando(true);
       try {
         const res = await fetch(`https://viacep.com.br/ws/${limpo}/json/`, { signal: controle.signal });
         const d = (await res.json()) as { erro?: boolean; logradouro?: string; bairro?: string; localidade?: string; uf?: string };
         if (d.erro) return;
-        // o que o CEP trouxe substitui só o que a cliente não digitou por conta própria
-        setEnd((atual) => ({
-          rua: d.logradouro || atual.rua,
-          bairro: d.bairro || atual.bairro,
-          cidade: d.localidade || atual.cidade,
-          uf: d.uf || atual.uf,
-        }));
+        const achado = { rua: d.logradouro ?? "", bairro: d.bairro ?? "", cidade: d.localidade ?? "", uf: d.uf ?? "" };
+        setEnd((atual) => receberDoCep(atual, achado));
       } catch {
         // sem o ViaCEP, a cliente preenche à mão
       } finally {
@@ -429,8 +433,11 @@ function EnderecoSeparado({ cep, erros }: { cep: string; erros: Erros }) {
   const campo = (nome: keyof Endereco) => ({
     id: nome,
     name: nome,
-    value: end[nome],
-    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setEnd((a) => ({ ...a, [nome]: e.target.value })),
+    value: end.valores[nome],
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+      const valor = e.target.value;
+      setEnd((atual) => digitar(atual, nome, valor));
+    },
     className: "field",
     "aria-describedby": `erro-${nome}`,
     "aria-invalid": Boolean(erros[nome]),

@@ -32,7 +32,8 @@ const item = (qty: number) => ({
 
 const pedido = {
   nome: "Marina Albuquerque",
-  contato: "marina@exemplo.com",
+  email: "marina@exemplo.com",
+  telefone: "(11) 98888-7777",
   entrega: "envio" as const,
   cep: "01001-000",
   cpf: "529.982.247-25",
@@ -107,6 +108,34 @@ describe("endereço separado no fechamento", () => {
   });
 });
 
+describe("e-mail e telefone", () => {
+  const erros = (p: object) => {
+    const r = pedidoSchema.safeParse({ ...pedido, itens: [item(1)], ...p });
+    return r.success ? [] : r.error.issues.map((i) => i.path[0]);
+  };
+  it("envio pede os dois, retirada pede um, e @usuario não é e-mail", () => {
+    expect(erros({})).toEqual([]);
+    expect(erros({ telefone: "" })).toEqual(["telefone"]);
+    expect(erros({ email: "@marina" })).toEqual(["email"]);
+    expect(erros({ telefone: "98888-7777" })).toEqual(["telefone"]);
+    expect(erros({ entrega: "retirada", email: "" })).toEqual([]);
+    expect(erros({ entrega: "retirada", email: "", telefone: "" })).toEqual(["email", "telefone"]);
+    // página antiga ainda aberta: contato em um campo só
+    expect(erros({ email: "", telefone: "", contato: "marina@exemplo.com" })).toEqual([]);
+  });
+
+  it("guarda separado, e pedido antigo só manda o que for válido", async () => {
+    const order = await criarPedido(pedidoSchema.parse({ ...pedido, telefone: "+55 (11) 98888-7777", itens: [item(1)] }), V);
+    expect([order.customerContact, order.customerEmail, order.customerPhone]).toEqual(["marina@exemplo.com · +55 (11) 98888-7777", "marina@exemplo.com", "11988887777"]);
+    const p = (await pedidoPorCodigo(order.code))!;
+    const antigo = (customerContact: string) => montarEnvio({ ...p, order: { ...p.order, customerContact, customerEmail: null, customerPhone: null } }, config, 1).to;
+    expect(antigo("(11) 98888-7777")).toMatchObject({ phone: "11988887777" });
+    expect(antigo("a@b.com")).toMatchObject({ email: "a@b.com" });
+    expect(antigo("@marina")).not.toHaveProperty("email");
+    expect(antigo("@marina")).not.toHaveProperty("phone");
+  });
+});
+
 describe("envio para o carrinho do Melhor Envio", () => {
   it("monta a etiqueta completa: remetente, destinatário, produtos, pacote", async () => {
     const order = await criarPedido(pedidoSchema.parse({ ...pedido, itens: [item(10)] }), V);
@@ -115,7 +144,7 @@ describe("envio para o carrinho do Melhor Envio", () => {
     expect(envio.service).toBe(1);
     // CNPJ do remetente vai como company_document
     expect(envio.from).toMatchObject({ company_document: "12345678000195", postal_code: "30140000", state_abbr: "MG", city: "Belo Horizonte" });
-    expect(envio.to).toMatchObject({ name: "Marina Albuquerque", document: "52998224725", email: "marina@exemplo.com", postal_code: "01001000", address: "Praça da Sé", number: "1", complement: "ap 2", district: "Sé", city: "São Paulo", state_abbr: "SP", country_id: "BR" });
+    expect(envio.to).toMatchObject({ name: "Marina Albuquerque", document: "52998224725", email: "marina@exemplo.com", phone: "11988887777", postal_code: "01001000", address: "Praça da Sé", number: "1", complement: "ap 2", district: "Sé", city: "São Paulo", state_abbr: "SP", country_id: "BR" });
     expect(envio.products).toEqual([{ name: "Cartas impressas para jogo de cartas", quantity: "10", unitary_value: "7.00" }]);
     expect(envio.volumes).toEqual([{ height: 2, width: 11, length: 16, weight: 0.05 }]);
     expect(envio.options).toMatchObject({ insurance_value: 70, non_commercial: true, reminder: order.code });

@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { loja } from "@/config/loja";
 import { db, schema } from "./db";
+import { emailValido, telefoneValido } from "./contato";
 import { UFS, cpfValido } from "./cpf";
 import { descreverFrete, type OpcaoDeFrete } from "./frete";
 import { TIPOS_DE_ITEM, type Order, type OrderAccessory, type OrderItem, type Payment, type Status } from "./db/schema";
@@ -52,7 +53,10 @@ const itemSchema = z.object({
 export const pedidoSchema = z
   .object({
     nome: texto(120).min(2, "Informe seu nome"),
-    contato: texto(160).min(5, "Informe um e-mail ou telefone"),
+    /** Contato em um campo só: vale para quem ainda está com a página antiga aberta. */
+    contato: texto(160).optional().default(""),
+    email: texto(160).optional().default(""),
+    telefone: texto(30).optional().default(""),
     entrega: z.enum(["envio", "retirada"]),
     cep: texto(12).optional().default(""),
     /** Endereço em uma linha (pedidos de antes dos campos separados); hoje é montado das partes. */
@@ -83,6 +87,12 @@ export const pedidoSchema = z
       .refine((lista) => new Set(lista.map((a) => a.id)).size === lista.length, "acessório repetido"),
   })
   .superRefine((p, ctx) => {
+    // envio precisa dos dois (vão na etiqueta); na retirada basta um
+    if (p.email || p.telefone || p.contato.length < 5) {
+      const precisa = (outro: string) => p.entrega === "envio" || !outro;
+      if (p.email ? !emailValido(p.email) : precisa(p.telefone)) ctx.addIssue({ code: "custom", path: ["email"], message: "Informe um e-mail válido" });
+      if (p.telefone ? !telefoneValido(p.telefone) : precisa(p.email)) ctx.addIssue({ code: "custom", path: ["telefone"], message: "Informe um telefone com DDD" });
+    }
     if (p.entrega === "envio") {
       if (!/^\d{5}-?\d{3}$/.test(p.cep)) ctx.addIssue({ code: "custom", path: ["cep"], message: "Informe um CEP válido" });
       // endereço em uma linha só vale para quem ainda está com a página antiga aberta
@@ -167,7 +177,9 @@ export async function criarPedido(input: PedidoInput, tabela: Tabela, cotar?: Co
             code,
             token: novoToken(),
             customerName: input.nome,
-            customerContact: input.contato,
+            customerContact: [input.email, input.telefone].filter(Boolean).join(" · ") || input.contato,
+            customerEmail: emailValido(input.email),
+            customerPhone: telefoneValido(input.telefone),
             delivery: input.entrega,
             cep: input.entrega === "envio" ? input.cep : null,
             address: input.entrega === "envio" ? enderecoEmUmaLinha(input) : null,
